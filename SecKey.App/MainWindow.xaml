@@ -123,6 +123,7 @@
         <DataTemplate DataType="{x:Type vm:GlobalSecureAccessViewModel}"><v:GlobalSecureAccessView/></DataTemplate>
         <DataTemplate DataType="{x:Type vm:WdacAppLockerViewModel}"><v:WdacAppLockerView/></DataTemplate>
         <DataTemplate DataType="{x:Type vm:SystemAuditViewModel}"><v:SystemAuditView/></DataTemplate>
+        <DataTemplate DataType="{x:Type vm:SecureBrowserViewModel}"><v:SecureBrowserView/></DataTemplate>
     </Window.Resources>
 
     <Grid Background="#0B1220">
@@ -206,6 +207,7 @@
                         <Separator Background="#2A3B5F" Margin="0,12,0,12" Height="1"/>
 
                         <TextBlock Text="Security &amp; Analysis" Foreground="#9FB2D5" FontSize="11" Margin="12,8,0,8" FontWeight="SemiBold"/>
+                        <Button Content="Secure Browser" Command="{Binding ShowSecureBrowserCommand}" Style="{StaticResource NavButtonStyle}"/>
                         <Button Content="AD Security Analysis" Command="{Binding ShowSecurityAnalyzerCommand}" Style="{StaticResource NavButtonStyle}"/>
                         <Button Content="System Hardening" Command="{Binding ShowSystemHardeningCommand}" Style="{StaticResource NavButtonStyle}"/>
                         <Button Content="Reboot &amp; Crash Analysis" Command="{Binding ShowRebootAnalyzerCommand}" Style="{StaticResource NavButtonStyle}"/>
