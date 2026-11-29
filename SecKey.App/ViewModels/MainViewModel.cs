@@ -67,6 +67,8 @@ public sealed partial class MainViewModel : ObservableObject
     [RelayCommand] private void ShowCveSearch() => CurrentView = GetOrCreateView<CveSearchViewModel>();
     [RelayCommand] private void ShowForensicsAnalyzer() => CurrentView = GetOrCreateView<ForensicsAnalyzerViewModel>();
     [RelayCommand] private void ShowAdvancedForensics() => CurrentView = GetOrCreateView<AdvancedForensicsViewModel>();
+    [RelayCommand] private void ShowSecureBrowser() => CurrentView = GetOrCreateView<SecureBrowserViewModel>();
+    [RelayCommand] private void ShowAgentDefense() => CurrentView = GetOrCreateView<AgentDefenseViewModel>();
     [RelayCommand] private void ShowGlobalSecureAccess() => CurrentView = GetOrCreateView<GlobalSecureAccessViewModel>();
     [RelayCommand] private void ShowWdacAppLocker() => CurrentView = GetOrCreateView<WdacAppLockerViewModel>();
     [RelayCommand]
@@ -409,6 +411,12 @@ public sealed partial class MainViewModel : ObservableObject
                 return true;
             case "Device Tagging":
                 ShowDeviceTagging();
+                return true;
+            case "Secure Browser":
+                ShowSecureBrowser();
+                return true;
+            case "AI Agent Defense":
+                ShowAgentDefense();
                 return true;
             default:
                 return false;

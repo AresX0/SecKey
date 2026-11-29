@@ -5,13 +5,14 @@ using System.IO;
 using System.Linq;
 using System.Net.Http;
 using System.Reflection;
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 
 namespace SecKey.App.Services;
 
-public sealed record AppUpdateAsset(string Name, string DownloadUrl, long Size);
+public sealed record AppUpdateAsset(string Name, string DownloadUrl, long Size, string? Sha256);
 
 public sealed record AppReleaseInfo(
     string Tag,
@@ -74,6 +75,10 @@ public sealed class AppUpdateService
         var tempDir = Path.Combine(Path.GetTempPath(), "SecKey", "Updates", release.Tag);
         Directory.CreateDirectory(tempDir);
         var downloadPath = Path.Combine(tempDir, preferredAsset.Name);
+        var partialPath = downloadPath + ".partial";
+        File.Delete(partialPath);
+        if (preferredAsset.Size > 2L * 1024 * 1024 * 1024)
+            return new AppUpdateInstallResult(false, "The release installer exceeds the 2 GiB safety limit.");
 
         using (var http = new HttpClient())
         {
@@ -81,13 +86,51 @@ public sealed class AppUpdateService
             using var response = await http.GetAsync(preferredAsset.DownloadUrl, ct);
             response.EnsureSuccessStatusCode();
             await using var src = await response.Content.ReadAsStreamAsync(ct);
-            await using var dst = File.Create(downloadPath);
+            await using var dst = File.Create(partialPath);
             await src.CopyToAsync(dst, ct);
         }
 
+        if (!TryNormalizeSha256(preferredAsset.Sha256, out var expectedHash))
+        {
+            File.Delete(partialPath);
+            return new AppUpdateInstallResult(
+                false,
+                "The release installer does not contain a GitHub-provided SHA-256 digest. Automatic update is blocked.");
+        }
+
+        var actualHash = await ComputeSha256Async(partialPath, ct);
+        if (!actualHash.Equals(expectedHash, StringComparison.OrdinalIgnoreCase))
+        {
+            File.Delete(partialPath);
+            return new AppUpdateInstallResult(
+                false,
+                "Downloaded installer checksum did not match the release asset digest. The file was not executed.");
+        }
+
+        if (preferredAsset.Size > 0 && new FileInfo(partialPath).Length != preferredAsset.Size)
+        {
+            File.Delete(partialPath);
+            return new AppUpdateInstallResult(
+                false,
+                "Downloaded installer size did not match the release metadata. The file was not executed.");
+        }
+
+        File.Move(partialPath, downloadPath, true);
         var ext = Path.GetExtension(downloadPath).ToLowerInvariant();
         if (ext is ".msi" or ".exe")
         {
+            var signer = await GetTrustedSignerSubjectAsync(downloadPath, ct);
+            var expectedSigner = await GetExpectedSignerSubjectAsync(ct);
+            if (string.IsNullOrWhiteSpace(signer)
+                || string.IsNullOrWhiteSpace(expectedSigner)
+                || !string.Equals(signer, expectedSigner, StringComparison.OrdinalIgnoreCase))
+            {
+                File.Delete(downloadPath);
+                return new AppUpdateInstallResult(
+                    false,
+                    "The installer is not signed by SecKey's trusted publisher. The file was not executed.");
+            }
+
             Process.Start(new ProcessStartInfo
             {
                 FileName = downloadPath,
@@ -99,20 +142,10 @@ public sealed class AppUpdateService
 
         if (ext == ".zip")
         {
-            var appDir = AppContext.BaseDirectory;
-            var currentExe = Environment.ProcessPath ?? Path.Combine(appDir, "SecKey.App.exe");
-            var exeName = Path.GetFileName(currentExe);
-            var updaterScript = CreateZipUpdaterScript(tempDir);
-
-            var psi = new ProcessStartInfo
-            {
-                FileName = "powershell.exe",
-                UseShellExecute = true,
-                Arguments = $"-NoProfile -ExecutionPolicy Bypass -File \"{updaterScript}\" -ProcessId {Environment.ProcessId} -ZipPath \"{downloadPath}\" -InstallDir \"{appDir}\" -ExeName \"{exeName}\""
-            };
-            Process.Start(psi);
-
-            return new AppUpdateInstallResult(true, "Updater started. SecKey will close and relaunch after files are updated.");
+            File.Delete(downloadPath);
+            return new AppUpdateInstallResult(
+                false,
+                "ZIP updates are disabled because they cannot carry an independently verified publisher signature. Install the signed release package manually.");
         }
 
         return new AppUpdateInstallResult(false, "Downloaded release asset type is not supported for automatic update.");
@@ -123,11 +156,10 @@ public sealed class AppUpdateService
         static bool HasExt(AppUpdateAsset asset, string ext) =>
             asset.Name.EndsWith(ext, StringComparison.OrdinalIgnoreCase);
 
-        // Prefer architecture-specific MSI first, then generic MSI/EXE/ZIP.
+        // ZIP updates are deliberately not eligible for automatic execution.
         return assets.FirstOrDefault(a => HasExt(a, ".msi") && a.Name.Contains("win-x64", StringComparison.OrdinalIgnoreCase))
             ?? assets.FirstOrDefault(a => HasExt(a, ".msi"))
-            ?? assets.FirstOrDefault(a => HasExt(a, ".exe"))
-            ?? assets.FirstOrDefault(a => HasExt(a, ".zip"));
+            ?? assets.FirstOrDefault(a => HasExt(a, ".exe"));
     }
 
     private static HttpClient CreateGitHubClient()
@@ -218,10 +250,13 @@ public sealed class AppUpdateService
                 var assetSize = asset.TryGetProperty("size", out var assetSizeNode) && assetSizeNode.TryGetInt64(out var size)
                     ? size
                     : 0L;
+                var digest = asset.TryGetProperty("digest", out var digestNode)
+                    ? digestNode.GetString()
+                    : null;
 
                 if (!string.IsNullOrWhiteSpace(assetName) && !string.IsNullOrWhiteSpace(assetUrl))
                 {
-                    assets.Add(new AppUpdateAsset(assetName, assetUrl, assetSize));
+                    assets.Add(new AppUpdateAsset(assetName, assetUrl, assetSize, digest));
                 }
             }
         }
@@ -229,50 +264,79 @@ public sealed class AppUpdateService
         return new AppReleaseInfo(tag, latestVersion, title, htmlUrl, notes, assets);
     }
 
-    private static string CreateZipUpdaterScript(string dir)
+    private static bool TryNormalizeSha256(string? value, out string normalized)
     {
-        var scriptPath = Path.Combine(dir, "apply-update.ps1");
-        var script = """
-param(
-    [int]$ProcessId,
-    [string]$ZipPath,
-    [string]$InstallDir,
-    [string]$ExeName
-)
-
-$ErrorActionPreference = 'Stop'
-
-try {
-    Wait-Process -Id $ProcessId -ErrorAction SilentlyContinue
-
-    $extractRoot = Join-Path ([System.IO.Path]::GetDirectoryName($ZipPath)) 'extract'
-    if (Test-Path $extractRoot) {
-        Remove-Item -LiteralPath $extractRoot -Recurse -Force
+        normalized = string.Empty;
+        if (string.IsNullOrWhiteSpace(value))
+            return false;
+        var candidate = value.Trim();
+        if (candidate.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase))
+            candidate = candidate[7..];
+        if (!System.Text.RegularExpressions.Regex.IsMatch(candidate, "^[a-fA-F0-9]{64}$"))
+            return false;
+        normalized = candidate.ToLowerInvariant();
+        return true;
     }
 
-    Expand-Archive -LiteralPath $ZipPath -DestinationPath $extractRoot -Force
-
-    $sourceDir = $extractRoot
-    $children = Get-ChildItem -LiteralPath $extractRoot
-    if ($children.Count -eq 1 -and $children[0].PSIsContainer) {
-        $sourceDir = $children[0].FullName
+    private static async Task<string> ComputeSha256Async(string filePath, CancellationToken ct)
+    {
+        await using var stream = new FileStream(
+            filePath,
+            FileMode.Open,
+            FileAccess.Read,
+            FileShare.Read,
+            81920,
+            FileOptions.SequentialScan | FileOptions.Asynchronous);
+        var hash = await SHA256.HashDataAsync(stream, ct);
+        return Convert.ToHexString(hash).ToLowerInvariant();
     }
 
-    New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
-    robocopy $sourceDir $InstallDir /E /R:2 /W:1 | Out-Null
+    private static async Task<string?> GetExpectedSignerSubjectAsync(CancellationToken ct)
+    {
+        var configuredPublisher = Environment.GetEnvironmentVariable("SECKEY_UPDATE_PUBLISHER_SUBJECT");
+        if (!string.IsNullOrWhiteSpace(configuredPublisher))
+            return configuredPublisher.Trim();
 
-    $exePath = Join-Path $InstallDir $ExeName
-    if (Test-Path $exePath) {
-        Start-Process -FilePath $exePath | Out-Null
+        var installedExecutable = Environment.ProcessPath;
+        if (string.IsNullOrWhiteSpace(installedExecutable))
+            return null;
+        return await GetTrustedSignerSubjectAsync(installedExecutable, ct);
     }
+
+    private static async Task<string?> GetTrustedSignerSubjectAsync(string filePath, CancellationToken ct)
+    {
+        const string script = """
+$signature = Get-AuthenticodeSignature -LiteralPath $env:SECKEY_UPDATE_CANDIDATE
+if ($signature.Status -ne 'Valid' -or $null -eq $signature.SignerCertificate) {
+    exit 3
 }
-catch {
-    [System.Windows.MessageBox]::Show("SecKey update failed: $($_.Exception.Message)", "SecKey Updater") | Out-Null
-}
+[Console]::Out.Write($signature.SignerCertificate.Subject)
 """;
+        var startInfo = new ProcessStartInfo
+        {
+            FileName = "powershell.exe",
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true
+        };
+        startInfo.ArgumentList.Add("-NoLogo");
+        startInfo.ArgumentList.Add("-NoProfile");
+        startInfo.ArgumentList.Add("-NonInteractive");
+        startInfo.ArgumentList.Add("-ExecutionPolicy");
+        startInfo.ArgumentList.Add("Bypass");
+        startInfo.ArgumentList.Add("-Command");
+        startInfo.ArgumentList.Add(script);
+        startInfo.Environment["SECKEY_UPDATE_CANDIDATE"] = Path.GetFullPath(filePath);
 
-        File.WriteAllText(scriptPath, script);
-        return scriptPath;
+        using var process = new Process { StartInfo = startInfo };
+        process.Start();
+        var outputTask = process.StandardOutput.ReadToEndAsync(ct);
+        var errorTask = process.StandardError.ReadToEndAsync(ct);
+        await process.WaitForExitAsync(ct);
+        var output = (await outputTask).Trim();
+        await errorTask;
+        return process.ExitCode == 0 && !string.IsNullOrWhiteSpace(output) ? output : null;
     }
 
     private static Version GetCurrentVersion()
@@ -303,6 +367,12 @@ catch {
         if (suffixIndex > 0)
             normalized = normalized[..suffixIndex];
 
-        return Version.TryParse(normalized, out version);
+        if (Version.TryParse(normalized, out var parsed))
+        {
+            version = parsed;
+            return true;
+        }
+
+        return false;
     }
 }

@@ -1660,8 +1660,15 @@ public sealed class SecKeyManifestDeploymentService
         if (File.Exists(primary)) return primary;
 
         var archive = Path.Combine(repoRoot, "archive", "SecKey-PowerShell", "private", "utilities", "IntuneWinAppUtil.exe");
-        return File.Exists(archive) ? archive : null;
+        if (File.Exists(archive)) return archive;
+
+        var installed = BundledIntuneWinAppUtilPath();
+        return File.Exists(installed) ? installed : null;
     }
+
+    /// <summary>Location of IntuneWinAppUtil.exe staged with the MSI/publish output.</summary>
+    public static string BundledIntuneWinAppUtilPath()
+        => Path.Combine(AppContext.BaseDirectory, "IntuneApps", "Install-SecKeyModule", "Source", "private", "utilities", "IntuneWinAppUtil.exe");
 
     private async Task EnsureBreakGlassAccountsAsync(SecKeyManifestDeploymentSummary summary, SecKeyManifestDeploymentOptions? options, CancellationToken ct)
     {

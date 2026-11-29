@@ -117,8 +117,15 @@ public sealed class GraphHttpClient
                     if (item is not null) yield return item;
 
             url = node?["@odata.nextLink"]?.GetValue<string>() ?? "";
+            if (!string.IsNullOrEmpty(url) && !IsGraphUrl(url))
+                throw new SecKeyException("Refusing to follow @odata.nextLink outside graph.microsoft.com.", requestUri: url);
         }
     }
+
+    // Prevents the bearer token from being sent to a non-Graph host via a tampered nextLink.
+    internal static bool IsGraphUrl(string url)
+        => Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttps &&
+           uri.Host.Equals("graph.microsoft.com", StringComparison.OrdinalIgnoreCase);
 
     private static string? ExtractGraphErrorSummary(string? responseBody)
     {

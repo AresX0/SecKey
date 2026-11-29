@@ -1,0 +1,380 @@
+<UserControl x:Class="SecKey.App.Views.AgentDefenseView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             mc:Ignorable="d" d:DesignWidth="1100" d:DesignHeight="760">
+    <Grid Margin="12">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <StackPanel Grid.Row="0" Margin="0,0,0,10">
+            <TextBlock Text="AI Agent Defense (ARTEX)" FontSize="22" FontWeight="Bold"/>
+            <TextBlock Text="Detect, deter and contain agentic AI attack frameworks: offline log scoring, exposed-secret hunting, WAF/APIM/Sentinel templates, evidence-first containment, and read-only Entra ID / Intune / privileged-access posture. Defensive only - nothing here scans or attacks third-party systems."
+                       Foreground="{DynamicResource SecondaryTextBrush}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+        </StackPanel>
+
+        <TabControl Grid.Row="1">
+            <!-- Traffic analyzer -->
+            <TabItem Header="Traffic Analyzer">
+                <Grid Margin="4">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="2*"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+                    <Grid Margin="0,0,0,8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="120"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Text="Log file:" VerticalAlignment="Center"/>
+                        <TextBox Grid.Column="1" Text="{Binding TrafficLogPath, UpdateSourceTrigger=PropertyChanged}"/>
+                        <Button Grid.Column="2" Content="Browse" Command="{Binding BrowseTrafficLogCommand}"/>
+                    </Grid>
+                    <Grid Grid.Row="1" Margin="0,0,0,8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Margin="0,0,6,0">
+                            <TextBlock Text="Honey paths (one per line)" FontWeight="SemiBold"/>
+                            <TextBox Text="{Binding TrafficHoneyPaths, UpdateSourceTrigger=PropertyChanged}" AcceptsReturn="True" Height="60" VerticalScrollBarVisibility="Auto"/>
+                        </StackPanel>
+                        <StackPanel Grid.Column="1" Margin="3,0">
+                            <TextBlock Text="Instruction-trap paths" FontWeight="SemiBold"/>
+                            <TextBox Text="{Binding TrafficTrapPaths, UpdateSourceTrigger=PropertyChanged}" AcceptsReturn="True" Height="60" VerticalScrollBarVisibility="Auto"/>
+                        </StackPanel>
+                        <StackPanel Grid.Column="2" Margin="6,0,0,0">
+                            <TextBlock Text="Canary tokens" FontWeight="SemiBold"/>
+                            <TextBox Text="{Binding TrafficCanaryTokens, UpdateSourceTrigger=PropertyChanged}" AcceptsReturn="True" Height="60" VerticalScrollBarVisibility="Auto"/>
+                        </StackPanel>
+                    </Grid>
+                    <StackPanel Grid.Row="2" Margin="0,0,0,8">
+                        <StackPanel Orientation="Horizontal">
+                            <Button Content="Analyze" Command="{Binding AnalyzeTrafficCommand}"/>
+                            <Button Content="Cancel" Command="{Binding CancelCommand}"/>
+                            <Button Content="Export CSV" Command="{Binding ExportTrafficCommand}"/>
+                        </StackPanel>
+                        <TextBlock Text="{Binding TrafficSummary}" TextWrapping="Wrap" Margin="0,6,0,0"/>
+                        <TextBlock Text="Supports IIS/W3C, Apache/Nginx combined, CSV and JSON-lines (Front Door / App Gateway / APIM exports). Hint-only signals (user agent, TLS) never exceed tier 2; blocking requires a honey/trap/canary/ARTEX-payload trigger."
+                                   Foreground="{DynamicResource SecondaryTextBrush}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                    </StackPanel>
+                    <DataGrid Grid.Row="3" ItemsSource="{Binding Sessions}" SelectedItem="{Binding SelectedSession}"
+                              AutoGenerateColumns="False" IsReadOnly="True" SelectionMode="Single">
+                        <DataGrid.Columns>
+                            <DataGridTextColumn Header="Client IP" Binding="{Binding ClientIp}" Width="130"/>
+                            <DataGridTextColumn Header="Score" Binding="{Binding Score}" Width="60"/>
+                            <DataGridTextColumn Header="Tier" Binding="{Binding Tier}" Width="45"/>
+                            <DataGridTextColumn Header="Tier name" Binding="{Binding TierName}" Width="140"/>
+                            <DataGridTextColumn Header="Requests" Binding="{Binding Requests}" Width="75"/>
+                            <DataGridTextColumn Header="Paths" Binding="{Binding DistinctPaths}" Width="60"/>
+                            <DataGridTextColumn Header="Signals" Binding="{Binding SignalSummary}" Width="*"/>
+                        </DataGrid.Columns>
+                    </DataGrid>
+                    <Grid Grid.Row="4" Margin="0,8,0,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Margin="0,0,6,0">
+                            <TextBlock Text="Recommended action" FontWeight="SemiBold"/>
+                            <TextBlock Text="{Binding SelectedSession.RecommendedAction}" TextWrapping="Wrap"/>
+                            <TextBlock Text="{Binding SelectedSession.TopUserAgent, StringFormat=User agent: {0}}" TextWrapping="Wrap" Margin="0,6,0,0"
+                                       Foreground="{DynamicResource SecondaryTextBrush}"/>
+                        </StackPanel>
+                        <TextBox Grid.Column="1" Text="{Binding SelectedSession.EvidenceText, Mode=OneWay}" IsReadOnly="True"
+                                 FontFamily="Consolas" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto"/>
+                    </Grid>
+                </Grid>
+            </TabItem>
+
+            <!-- Exposure scanner -->
+            <TabItem Header="Exposure Scanner">
+                <Grid Margin="4">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+                    <Grid Margin="0,0,0,8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="120"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Text="Folder:" VerticalAlignment="Center"/>
+                        <TextBox Grid.Column="1" Text="{Binding ExposureRoot, UpdateSourceTrigger=PropertyChanged}"/>
+                        <Button Grid.Column="2" Content="Browse" Command="{Binding BrowseExposureRootCommand}"/>
+                    </Grid>
+                    <StackPanel Grid.Row="1" Margin="0,0,0,8">
+                        <StackPanel Orientation="Horizontal">
+                            <CheckBox Content="Also look for ARTEX host artefacts (i&lt;n&gt; files, /opt/artex, artex-wtest branches)" IsChecked="{Binding IncludeArtexArtifacts}"
+                                      VerticalAlignment="Center" Margin="0,0,12,0"/>
+                            <Button Content="Scan" Command="{Binding ScanExposureCommand}"/>
+                            <Button Content="Cancel" Command="{Binding CancelCommand}"/>
+                            <Button Content="Export CSV" Command="{Binding ExportExposureCommand}"/>
+                        </StackPanel>
+                        <TextBlock Text="{Binding ExposureSummary}" TextWrapping="Wrap" Margin="0,6,0,0"/>
+                        <TextBlock Text="Agents harvested a leaked GitHub secret and reached Key Vault in about five minutes. Scan repos, build outputs and shares before attackers do. Secrets are redacted in the UI and CSV; rotate anything found, then remove it from history."
+                                   Foreground="{DynamicResource SecondaryTextBrush}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                    </StackPanel>
+                    <DataGrid Grid.Row="2" ItemsSource="{Binding ExposureFindings}" AutoGenerateColumns="False" IsReadOnly="True">
+                        <DataGrid.Columns>
+                            <DataGridTextColumn Header="Severity" Binding="{Binding Severity}" Width="70"/>
+                            <DataGridTextColumn Header="Kind" Binding="{Binding Kind}" Width="100"/>
+                            <DataGridTextColumn Header="Rule" Binding="{Binding Rule}" Width="180"/>
+                            <DataGridTextColumn Header="File" Binding="{Binding FilePath}" Width="2*"/>
+                            <DataGridTextColumn Header="Line" Binding="{Binding Line}" Width="50"/>
+                            <DataGridTextColumn Header="Preview (redacted)" Binding="{Binding RedactedPreview}" Width="2*"/>
+                            <DataGridTextColumn Header="Recommendation" Binding="{Binding Recommendation}" Width="2*"/>
+                        </DataGrid.Columns>
+                    </DataGrid>
+                </Grid>
+            </TabItem>
+
+            <!-- Templates -->
+            <TabItem Header="Defense Templates">
+                <Grid Margin="4">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="340"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <ScrollViewer VerticalScrollBarVisibility="Auto" Margin="0,0,10,0">
+                        <StackPanel>
+                            <TextBlock Text="Template" FontWeight="SemiBold"/>
+                            <ComboBox ItemsSource="{Binding TemplateKinds}" SelectedItem="{Binding SelectedTemplateKind}" Margin="0,2,0,8"/>
+                            <TextBlock Text="Honey paths (one per line)" FontWeight="SemiBold"/>
+                            <TextBox Text="{Binding TemplateHoneyPaths, UpdateSourceTrigger=PropertyChanged}" AcceptsReturn="True" Height="70" Margin="0,2,0,8"/>
+                            <TextBlock Text="API path prefix" FontWeight="SemiBold"/>
+                            <TextBox Text="{Binding TemplateApiPrefix, UpdateSourceTrigger=PropertyChanged}" Margin="0,2,0,8"/>
+                            <TextBlock Text="Rate limit (requests / minute / IP)" FontWeight="SemiBold"/>
+                            <TextBox Text="{Binding TemplateRateLimit, UpdateSourceTrigger=PropertyChanged}" Margin="0,2,0,8"/>
+                            <TextBlock Text="Agent score threshold (APIM / ModSecurity)" FontWeight="SemiBold"/>
+                            <TextBox Text="{Binding TemplateScoreThreshold, UpdateSourceTrigger=PropertyChanged}" Margin="0,2,0,8"/>
+                            <TextBlock Text="Sinkhole URL (optional, HTTPS)" FontWeight="SemiBold"/>
+                            <TextBox Text="{Binding TemplateSinkholeUrl, UpdateSourceTrigger=PropertyChanged}" Margin="0,2,0,8"/>
+                            <TextBlock Text="Synthetic backend URL (HTTPS)" FontWeight="SemiBold"/>
+                            <TextBox Text="{Binding TemplateSyntheticBackendUrl, UpdateSourceTrigger=PropertyChanged}" Margin="0,2,0,8"/>
+                            <StackPanel Orientation="Horizontal">
+                                <Button Content="Generate" Command="{Binding GenerateTemplateCommand}"/>
+                                <Button Content="Copy" Command="{Binding CopyTemplateCommand}"/>
+                                <Button Content="Save" Command="{Binding SaveTemplateCommand}"/>
+                            </StackPanel>
+                            <TextBlock Text="WAF policies deploy in Detection mode and Sentinel rules deploy disabled. Validate with real traffic, exclude partners and accessibility tools, then enforce."
+                                       Foreground="{DynamicResource SecondaryTextBrush}" TextWrapping="Wrap" Margin="0,8,0,0"/>
+                        </StackPanel>
+                    </ScrollViewer>
+                    <TextBox Grid.Column="1" Text="{Binding TemplateOutput, Mode=OneWay}" IsReadOnly="True" FontFamily="Consolas"
+                             HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto"/>
+                </Grid>
+            </TabItem>
+
+            <!-- Hunting -->
+            <TabItem Header="Hunting &amp; IOCs">
+                <Grid Margin="4">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="2*"/>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="380"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <ListBox ItemsSource="{Binding HuntingQueries}" SelectedItem="{Binding SelectedQuery}" Margin="0,0,8,0">
+                            <ListBox.ItemTemplate>
+                                <DataTemplate>
+                                    <StackPanel Margin="2,4">
+                                        <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                                        <TextBlock Text="{Binding Platform}" Foreground="{DynamicResource SecondaryTextBrush}"/>
+                                    </StackPanel>
+                                </DataTemplate>
+                            </ListBox.ItemTemplate>
+                        </ListBox>
+                        <Grid Grid.Column="1">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="*"/>
+                                <RowDefinition Height="Auto"/>
+                            </Grid.RowDefinitions>
+                            <TextBlock Text="{Binding SelectedQuery.Description}" TextWrapping="Wrap" Margin="0,0,0,6"/>
+                            <TextBox Grid.Row="1" Text="{Binding SelectedQuery.Kql, Mode=OneWay}" IsReadOnly="True" FontFamily="Consolas"
+                                     HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto"/>
+                            <StackPanel Grid.Row="2" Orientation="Horizontal" Margin="0,6,0,0">
+                                <Button Content="Copy KQL" Command="{Binding CopyQueryCommand}"/>
+                                <TextBlock Text="Export all Sentinel queries as analytics rules from the Defense Templates tab." VerticalAlignment="Center"
+                                           Foreground="{DynamicResource SecondaryTextBrush}" Margin="10,0,0,0"/>
+                            </StackPanel>
+                        </Grid>
+                    </Grid>
+                    <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,10,0,4">
+                        <TextBlock Text="Historical ARTEX indicators (investigation only - agents rotate infrastructure; do not rely on these for blocking)" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                        <Button Content="Export CSV" Command="{Binding ExportIocsCommand}" Margin="10,0,0,0"/>
+                    </StackPanel>
+                    <DataGrid Grid.Row="2" ItemsSource="{Binding Iocs}" AutoGenerateColumns="False" IsReadOnly="True">
+                        <DataGrid.Columns>
+                            <DataGridTextColumn Header="Indicator" Binding="{Binding Indicator}" Width="2*"/>
+                            <DataGridTextColumn Header="Type" Binding="{Binding Type}" Width="140"/>
+                            <DataGridTextColumn Header="Context" Binding="{Binding Context}" Width="3*"/>
+                        </DataGrid.Columns>
+                    </DataGrid>
+                </Grid>
+            </TabItem>
+
+            <!-- Containment -->
+            <TabItem Header="Containment Playbook">
+                <Grid Margin="4">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="340"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <ScrollViewer VerticalScrollBarVisibility="Auto" Margin="0,0,10,0">
+                        <StackPanel>
+                            <TextBlock Text="Compromised application (client) ID" FontWeight="SemiBold"/>
+                            <TextBox Text="{Binding ContainmentAppId, UpdateSourceTrigger=PropertyChanged}" Margin="0,2,0,8"/>
+                            <TextBlock Text="Compromised user UPN" FontWeight="SemiBold"/>
+                            <TextBox Text="{Binding ContainmentUpn, UpdateSourceTrigger=PropertyChanged}" Margin="0,2,0,8"/>
+                            <TextBlock Text="Exact attacker IPs (one per line, max 50)" FontWeight="SemiBold"/>
+                            <TextBox Text="{Binding ContainmentIps, UpdateSourceTrigger=PropertyChanged}" AcceptsReturn="True" Height="70" Margin="0,2,0,8"/>
+                            <TextBlock Text="Evidence lookback (days, 1-30)" FontWeight="SemiBold"/>
+                            <TextBox Text="{Binding ContainmentLookbackDays, UpdateSourceTrigger=PropertyChanged}" Margin="0,2,0,8"/>
+                            <StackPanel Orientation="Horizontal">
+                                <Button Content="Generate" Command="{Binding GeneratePlaybookCommand}"/>
+                                <Button Content="Copy" Command="{Binding CopyPlaybookCommand}"/>
+                                <Button Content="Save .ps1" Command="{Binding SavePlaybookCommand}"/>
+                            </StackPanel>
+                            <TextBlock Text="Containment principles" FontWeight="SemiBold" Margin="0,12,0,4"/>
+                            <ItemsControl ItemsSource="{Binding ContainmentPrinciples}">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <TextBlock Text="{Binding StringFormat=• {0}}" TextWrapping="Wrap" Margin="0,2"/>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
+                    </ScrollViewer>
+                    <TextBox Grid.Column="1" Text="{Binding ContainmentOutput, Mode=OneWay}" IsReadOnly="True" FontFamily="Consolas"
+                             HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto"/>
+                </Grid>
+            </TabItem>
+
+            <!-- Posture -->
+            <TabItem Header="Identity &amp; Privileged Access">
+                <Grid Margin="4">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                        <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+                    <StackPanel Margin="0,0,0,8">
+                        <StackPanel Orientation="Horizontal">
+                            <Button Content="Run posture check" Command="{Binding RunPostureCommand}"/>
+                            <Button Content="Cancel" Command="{Binding CancelCommand}"/>
+                            <Button Content="Export CSV" Command="{Binding ExportPostureCommand}"/>
+                            <Button Content="Open documentation" Command="{Binding OpenFindingDocCommand}"/>
+                        </StackPanel>
+                        <TextBlock Text="{Binding PostureSummary}" TextWrapping="Wrap" Margin="0,6,0,0"/>
+                        <TextBlock Text="Read-only Microsoft Graph checks for Conditional Access, phishing-resistant admin MFA, workload identities, app secrets, vendor app permissions, privileged roles, password protection and Intune endpoint security. Requires Policy.Read.All and RoleManagement.Read.Directory (Global Reader or Security Reader is sufficient)."
+                                   Foreground="{DynamicResource SecondaryTextBrush}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                    </StackPanel>
+                    <DataGrid Grid.Row="1" ItemsSource="{Binding PostureFindings}" SelectedItem="{Binding SelectedFinding}"
+                              AutoGenerateColumns="False" IsReadOnly="True" SelectionMode="Single">
+                        <DataGrid.Columns>
+                            <DataGridTextColumn Header="Status" Binding="{Binding Status}" Width="95"/>
+                            <DataGridTextColumn Header="Area" Binding="{Binding Area}" Width="140"/>
+                            <DataGridTextColumn Header="Control" Binding="{Binding Control}" Width="2*"/>
+                            <DataGridTextColumn Header="Detail" Binding="{Binding Detail}" Width="3*"/>
+                        </DataGrid.Columns>
+                    </DataGrid>
+                    <Border Grid.Row="2" Background="{DynamicResource CardBrush}" BorderBrush="{DynamicResource StatusPanelBorderBrush}"
+                            BorderThickness="1" CornerRadius="8" Padding="10" Margin="0,8,0,0">
+                        <StackPanel>
+                            <TextBlock Text="{Binding SelectedFinding.Detail}" TextWrapping="Wrap"/>
+                            <TextBlock Text="{Binding SelectedFinding.Recommendation}" TextWrapping="Wrap" FontWeight="SemiBold" Margin="0,4,0,0"/>
+                            <TextBlock Text="{Binding SelectedFinding.DocUrl}" Foreground="{DynamicResource SecondaryTextBrush}" Margin="0,4,0,0"/>
+                        </StackPanel>
+                    </Border>
+                </Grid>
+            </TabItem>
+
+            <!-- Guidance -->
+            <TabItem Header="Microsoft Guidance &amp; ARTEX">
+                <Grid Margin="4">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="3*"/>
+                        <ColumnDefinition Width="2*"/>
+                    </Grid.ColumnDefinitions>
+                    <Grid Margin="0,0,10,0">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="*"/>
+                            <RowDefinition Height="Auto"/>
+                        </Grid.RowDefinitions>
+                        <DataGrid ItemsSource="{Binding Guidance}" SelectedItem="{Binding SelectedGuidance}" AutoGenerateColumns="False"
+                                  IsReadOnly="True" SelectionMode="Single">
+                            <DataGrid.Columns>
+                                <DataGridTextColumn Header="Area" Binding="{Binding Area}" Width="150"/>
+                                <DataGridTextColumn Header="Title" Binding="{Binding Title}" Width="*"/>
+                                <DataGridTextColumn Header="Why it matters" Binding="{Binding WhyItMatters}" Width="2*"/>
+                            </DataGrid.Columns>
+                        </DataGrid>
+                        <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,6,0,0">
+                            <Button Content="Open selected link" Command="{Binding OpenGuidanceCommand}"/>
+                            <TextBlock Text="{Binding SelectedGuidance.Url}" VerticalAlignment="Center" Margin="10,0,0,0"
+                                       Foreground="{DynamicResource SecondaryTextBrush}"/>
+                        </StackPanel>
+                    </Grid>
+                    <ScrollViewer Grid.Column="1" VerticalScrollBarVisibility="Auto">
+                        <StackPanel>
+                            <TextBlock Text="ARTEX behaviours" FontSize="15" FontWeight="SemiBold"/>
+                            <ItemsControl ItemsSource="{Binding ArtexBehaviours}" Margin="0,4,0,10">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate><TextBlock Text="{Binding StringFormat=• {0}}" TextWrapping="Wrap" Margin="0,2"/></DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                            <TextBlock Text="Escalation ladder (Agent Traffic Disruption)" FontSize="15" FontWeight="SemiBold"/>
+                            <ItemsControl ItemsSource="{Binding EscalationLadder}" Margin="0,4,0,10">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <StackPanel Margin="0,3">
+                                            <TextBlock TextWrapping="Wrap" FontWeight="SemiBold">
+                                                <Run Text="{Binding Tier, Mode=OneWay, StringFormat=Tier {0}:}"/>
+                                                <Run Text="{Binding Name, Mode=OneWay}"/>
+                                                <Run Text="{Binding ScoreRange, Mode=OneWay, StringFormat=({0})}"/>
+                                            </TextBlock>
+                                            <TextBlock Text="{Binding Action}" TextWrapping="Wrap"/>
+                                            <TextBlock Text="{Binding Guardrail}" TextWrapping="Wrap" Foreground="{DynamicResource SecondaryTextBrush}"/>
+                                        </StackPanel>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                            <TextBlock Text="Guardrails" FontSize="15" FontWeight="SemiBold"/>
+                            <ItemsControl ItemsSource="{Binding Guardrails}" Margin="0,4,0,0">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate><TextBlock Text="{Binding StringFormat=• {0}}" TextWrapping="Wrap" Margin="0,2"/></DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
+                    </ScrollViewer>
+                </Grid>
+            </TabItem>
+        </TabControl>
+
+        <Border Grid.Row="2" Background="{DynamicResource StatusPanelBrush}" BorderBrush="{DynamicResource StatusPanelBorderBrush}"
+                BorderThickness="1" CornerRadius="8" Padding="8" Margin="0,10,0,0">
+            <StackPanel Orientation="Horizontal">
+                <ProgressBar Width="90" Height="14" IsIndeterminate="True" Margin="0,0,10,0"
+                             Visibility="{Binding IsBusy, Converter={StaticResource BooleanToVisibilityConverter}}"/>
+                <TextBlock Text="{Binding StatusMessage}" TextWrapping="Wrap"/>
+            </StackPanel>
+        </Border>
+    </Grid>
+</UserControl>

@@ -104,7 +104,9 @@ public partial class App : Application
                         "https://graph.microsoft.com/DeviceManagementServiceConfig.ReadWrite.All",
                         "https://graph.microsoft.com/Group.ReadWrite.All",
                         "https://graph.microsoft.com/User.ReadWrite.All",
-                        "https://graph.microsoft.com/Policy.ReadWrite.ConditionalAccess"
+                        "https://graph.microsoft.com/Policy.ReadWrite.ConditionalAccess",
+                        "https://graph.microsoft.com/Policy.Read.All",
+                        "https://graph.microsoft.com/RoleManagement.Read.Directory"
                     }
                 };
 
@@ -115,6 +117,7 @@ public partial class App : Application
                 collection.AddSingleton<AppSettingsExchangeService>();
                 collection.AddSingleton<AppUpdateService>();
                 collection.AddSingleton<BaselineContentBootstrapService>();
+                collection.AddSingleton<SecureBrowserService>();
 
                 collection.AddSingleton<EntraConfigService>(_ => EntraConfigService.Instance);
                 collection.AddSingleton<AuthState>();
@@ -149,6 +152,8 @@ public partial class App : Application
                 collection.AddTransient<GlobalSecureAccessViewModel>();
                 collection.AddTransient<WdacAppLockerViewModel>();
                 collection.AddTransient<SystemAuditViewModel>();
+                collection.AddTransient<SecureBrowserViewModel>();
+                collection.AddTransient<AgentDefenseViewModel>();
                 collection.AddTransient<PreferencesViewModel>();
 
                 return collection.BuildServiceProvider();
@@ -187,6 +192,27 @@ public partial class App : Application
             _splashScreen = null;
             throw;
         }
+    }
+
+    protected override void OnExit(ExitEventArgs e)
+    {
+        try
+        {
+            if (Services.GetService<SecureBrowserService>() is { } browser)
+            {
+                browser.StopAsync().GetAwaiter().GetResult();
+            }
+        }
+        catch (Exception ex)
+        {
+            WriteCrashLog("SecureBrowserShutdown", ex);
+        }
+        finally
+        {
+            (Services as IDisposable)?.Dispose();
+        }
+
+        base.OnExit(e);
     }
 }
 

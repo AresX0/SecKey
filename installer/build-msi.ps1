@@ -143,6 +143,44 @@ foreach ($folder in $contentFolders) {
     Copy-Item -Path $src -Destination $dst -Recurse -Force
 }
 
+# Fail the build rather than ship an MSI that is missing runtime dependencies.
+# Docker Desktop (Secure Browser) is a machine-wide prerequisite with its own licensing and is not redistributed.
+$requiredPublishFiles = @(
+    "SecKey.App.exe",
+    "Assets\PlatypusToolsIntro.mp4",
+    "Assets\SecureBrowser\branding\logo.png",
+    "Assets\SecureBrowser\browser\Dockerfile",
+    "Assets\SecureBrowser\browser\policies.json",
+    "Assets\SecureBrowser\browser\policy.py",
+    "Assets\SecureBrowser\browser\seccomp.json",
+    "Assets\SecureBrowser\browser\start.sh",
+    "Assets\SecureBrowser\browser\viewer.py",
+    "Assets\SecureBrowser\browser\index.html",
+    "Assets\SecureBrowser\gateway\Dockerfile",
+    "Assets\SecureBrowser\gateway\proxy.py",
+    "Assets\SecureBrowser\gateway\snowflake.conf",
+    "Assets\SecureBrowser\gateway\torrc",
+    "Assets\SecureBrowser\guard\Dockerfile",
+    "Assets\SecureBrowser\guard\start.sh",
+    "IntuneApps\Install-SecKeyModule\Source\private\utilities\IntuneWinAppUtil.exe"
+)
+$requiredPublishFolders = @("JSON", "IntuneApps", "RemediationScripts")
+
+$missing = @()
+foreach ($relative in $requiredPublishFiles) {
+    if (-not (Test-Path -LiteralPath (Join-Path $publishDir $relative) -PathType Leaf)) { $missing += $relative }
+}
+foreach ($relative in $requiredPublishFolders) {
+    $folderPath = Join-Path $publishDir $relative
+    if (-not (Test-Path -LiteralPath $folderPath -PathType Container) -or -not (Get-ChildItem -LiteralPath $folderPath -Recurse -File | Select-Object -First 1)) {
+        $missing += "$relative\ (empty or missing)"
+    }
+}
+if ($missing.Count -gt 0) {
+    throw "Installer dependency check failed. Missing from publish output:`n  " + ($missing -join "`n  ")
+}
+Write-Host "Dependency check passed: self-contained .NET runtime, native libraries, Secure Browser assets, IntuneWinAppUtil and baseline content are staged." -ForegroundColor Green
+
 Write-Host "Ensuring WiX tool is installed..." -ForegroundColor Cyan
 dotnet tool update --global wix --version 4.* | Out-Null
 
