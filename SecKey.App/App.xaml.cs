@@ -104,7 +104,9 @@ public partial class App : Application
                         "https://graph.microsoft.com/DeviceManagementServiceConfig.ReadWrite.All",
                         "https://graph.microsoft.com/Group.ReadWrite.All",
                         "https://graph.microsoft.com/User.ReadWrite.All",
-                        "https://graph.microsoft.com/Policy.ReadWrite.ConditionalAccess"
+                        "https://graph.microsoft.com/Policy.ReadWrite.ConditionalAccess",
+                        "https://graph.microsoft.com/Policy.Read.All",
+                        "https://graph.microsoft.com/RoleManagement.Read.Directory"
                     }
                 };
 
@@ -151,6 +153,7 @@ public partial class App : Application
                 collection.AddTransient<WdacAppLockerViewModel>();
                 collection.AddTransient<SystemAuditViewModel>();
                 collection.AddTransient<SecureBrowserViewModel>();
+                collection.AddTransient<AgentDefenseViewModel>();
                 collection.AddTransient<PreferencesViewModel>();
 
                 return collection.BuildServiceProvider();

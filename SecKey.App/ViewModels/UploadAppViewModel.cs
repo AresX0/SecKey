@@ -19,13 +19,20 @@ public sealed partial class UploadAppViewModel : ObservableObject
     public ObservableCollection<string> LogLines { get; } = new();
 
     [ObservableProperty] private string? _appFolder;
-    [ObservableProperty] private string _intuneWinAppUtilPath =
-        Path.Combine(Environment.CurrentDirectory, "IntuneWinAppUtil.exe");
+    [ObservableProperty] private string _intuneWinAppUtilPath = ResolveDefaultIntuneWinAppUtilPath();
     [ObservableProperty] private double _progress;
     [ObservableProperty] private string? _stage;
     [ObservableProperty] private bool _busy;
 
     public UploadAppViewModel(AuthState auth) => _auth = auth;
+
+    private static string ResolveDefaultIntuneWinAppUtilPath()
+    {
+        var bundled = SecKey.Graph.Services.SecKeyManifestDeploymentService.BundledIntuneWinAppUtilPath();
+        if (File.Exists(bundled)) return bundled;
+        var besideExe = Path.Combine(AppContext.BaseDirectory, "IntuneWinAppUtil.exe");
+        return File.Exists(besideExe) ? besideExe : bundled;
+    }
 
     [RelayCommand]
     private void BrowseFolder()

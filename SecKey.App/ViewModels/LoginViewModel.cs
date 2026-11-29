@@ -57,7 +57,9 @@ public sealed partial class LoginViewModel : ObservableObject
                         "https://graph.microsoft.com/DeviceManagementServiceConfig.ReadWrite.All",
                         "https://graph.microsoft.com/Group.ReadWrite.All",
                         "https://graph.microsoft.com/User.ReadWrite.All",
-                        "https://graph.microsoft.com/Policy.ReadWrite.ConditionalAccess"
+                        "https://graph.microsoft.com/Policy.ReadWrite.ConditionalAccess",
+                        "https://graph.microsoft.com/Policy.Read.All",
+                        "https://graph.microsoft.com/RoleManagement.Read.Directory"
                     }
             };
 
