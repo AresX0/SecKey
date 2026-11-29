@@ -283,7 +283,7 @@
                             <Button Content="Open documentation" Command="{Binding OpenFindingDocCommand}"/>
                         </StackPanel>
                         <TextBlock Text="{Binding PostureSummary}" TextWrapping="Wrap" Margin="0,6,0,0"/>
-                        <TextBlock Text="Read-only Microsoft Graph checks for Conditional Access, phishing-resistant admin MFA, workload identities, app secrets, vendor app permissions, privileged roles, password protection and Intune endpoint security. Requires Policy.Read.All and RoleManagement.Read.Directory (Global Reader or Security Reader is sufficient)."
+                        <TextBlock Text="Read-only Microsoft Graph checks for Conditional Access, phishing-resistant admin MFA, workload identities, app secrets, vendor app permissions, privileged roles, password protection and Intune endpoint security. Requires Policy.Read.All, RoleManagement.Read.Directory and AuditLog.Read.All, plus appropriate directory roles. Unavailable checks are marked NotEvaluated."
                                    Foreground="{DynamicResource SecondaryTextBrush}" TextWrapping="Wrap" Margin="0,4,0,0"/>
                     </StackPanel>
                     <DataGrid Grid.Row="1" ItemsSource="{Binding PostureFindings}" SelectedItem="{Binding SelectedFinding}"
@@ -307,7 +307,7 @@
             </TabItem>
 
             <!-- Guidance -->
-            <TabItem Header="Microsoft Guidance &amp; ARTEX">
+            <TabItem Header="Guidance">
                 <Grid Margin="4">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="3*"/>
@@ -334,32 +334,23 @@
                     </Grid>
                     <ScrollViewer Grid.Column="1" VerticalScrollBarVisibility="Auto">
                         <StackPanel>
-                            <TextBlock Text="ARTEX behaviours" FontSize="15" FontWeight="SemiBold"/>
-                            <ItemsControl ItemsSource="{Binding ArtexBehaviours}" Margin="0,4,0,10">
-                                <ItemsControl.ItemTemplate>
-                                    <DataTemplate><TextBlock Text="{Binding StringFormat=• {0}}" TextWrapping="Wrap" Margin="0,2"/></DataTemplate>
-                                </ItemsControl.ItemTemplate>
-                            </ItemsControl>
-                            <TextBlock Text="Escalation ladder (Agent Traffic Disruption)" FontSize="15" FontWeight="SemiBold"/>
-                            <ItemsControl ItemsSource="{Binding EscalationLadder}" Margin="0,4,0,10">
+                            <TextBlock Text="Publicly documented recommendations" FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                            <TextBlock Text="Review the linked public guidance for details and applicability to your environment."
+                                       Foreground="{DynamicResource SecondaryTextBrush}" TextWrapping="Wrap" Margin="0,4,0,8"/>
+                            <ItemsControl ItemsSource="{Binding PublicRecommendations}">
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate>
-                                        <StackPanel Margin="0,3">
-                                            <TextBlock TextWrapping="Wrap" FontWeight="SemiBold">
-                                                <Run Text="{Binding Tier, Mode=OneWay, StringFormat=Tier {0}:}"/>
-                                                <Run Text="{Binding Name, Mode=OneWay}"/>
-                                                <Run Text="{Binding ScoreRange, Mode=OneWay, StringFormat=({0})}"/>
+                                        <StackPanel Margin="0,0,0,12">
+                                            <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                                            <TextBlock Text="{Binding WhyItMatters}" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                                            <TextBlock TextWrapping="Wrap" Margin="0,3,0,0">
+                                                <Hyperlink Command="{Binding DataContext.OpenRecommendationCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                           CommandParameter="{Binding}">
+                                                    <Run Text="{Binding Url}"/>
+                                                </Hyperlink>
                                             </TextBlock>
-                                            <TextBlock Text="{Binding Action}" TextWrapping="Wrap"/>
-                                            <TextBlock Text="{Binding Guardrail}" TextWrapping="Wrap" Foreground="{DynamicResource SecondaryTextBrush}"/>
                                         </StackPanel>
                                     </DataTemplate>
-                                </ItemsControl.ItemTemplate>
-                            </ItemsControl>
-                            <TextBlock Text="Guardrails" FontSize="15" FontWeight="SemiBold"/>
-                            <ItemsControl ItemsSource="{Binding Guardrails}" Margin="0,4,0,0">
-                                <ItemsControl.ItemTemplate>
-                                    <DataTemplate><TextBlock Text="{Binding StringFormat=• {0}}" TextWrapping="Wrap" Margin="0,2"/></DataTemplate>
                                 </ItemsControl.ItemTemplate>
                             </ItemsControl>
                         </StackPanel>

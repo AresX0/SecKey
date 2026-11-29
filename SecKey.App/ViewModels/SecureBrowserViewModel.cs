@@ -368,6 +368,10 @@ public sealed class SecureBrowserViewModel : BindableBase
             if (result is string message)
                 StatusMessage = message;
         }
+        catch (OperationCanceledException) when (_service.IsShuttingDown)
+        {
+            StatusMessage = "Secure browser is shutting down.";
+        }
         catch (Exception ex)
         {
             ShowError(ex);

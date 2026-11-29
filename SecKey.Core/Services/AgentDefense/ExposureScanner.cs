@@ -146,7 +146,10 @@ public static class ExposureScanner
             using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
             var probe = new byte[Math.Min(8192, (int)Math.Min(stream.Length, 8192))];
             var read = stream.Read(probe, 0, probe.Length);
-            if (Array.IndexOf(probe, (byte)0, 0, read) >= 0) { skipped++; return; }
+            var unicodeBom = read >= 2 && ((probe[0] == 0xff && probe[1] == 0xfe) ||
+                                           (probe[0] == 0xfe && probe[1] == 0xff)) ||
+                             read >= 4 && probe[0] == 0 && probe[1] == 0 && probe[2] == 0xfe && probe[3] == 0xff;
+            if (!unicodeBom && Array.IndexOf(probe, (byte)0, 0, read) >= 0) { skipped++; return; }
             stream.Position = 0;
             using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
             ScanLines(reader, path, options, findings);
@@ -162,13 +165,27 @@ public static class ExposureScanner
         {
             lineNo++;
             if (findings.Count >= options.MaxFindings) return;
+            var fullLine = line;
             if (line.Length > MaxLineLength) line = line[..MaxLineLength];
+
+            string? maskedLine = null;
+            var redactionAttempted = false;
+            string? MaskedLine()
+            {
+                if (!redactionAttempted)
+                {
+                    var maskedFullLine = MaskSecrets(fullLine);
+                    maskedLine = maskedFullLine?[..line.Length];
+                    redactionAttempted = true;
+                }
+                return maskedLine;
+            }
 
             foreach (var (rule, severity, pattern, rec) in SecretRules)
             {
                 var m = SafeMatch(pattern, line);
                 if (m is { Success: true })
-                    Add(findings, options, new(ExposureKind.Secret, rule, severity, path, lineNo, RedactMatch(line, m), rec));
+                    Add(findings, options, new(ExposureKind.Secret, rule, severity, path, lineNo, RedactMatch(m, MaskedLine()), rec));
             }
 
             if (!options.IncludeArtexArtifacts) continue;
@@ -176,7 +193,7 @@ public static class ExposureScanner
             {
                 var m = SafeMatch(pattern, line);
                 if (m is { Success: true })
-                    Add(findings, options, new(ExposureKind.ArtexArtifact, rule, severity, path, lineNo, Snippet(line, m), ArtexRec));
+                    Add(findings, options, new(ExposureKind.ArtexArtifact, rule, severity, path, lineNo, Snippet(m, MaskedLine()), ArtexRec));
             }
         }
     }
@@ -193,22 +210,45 @@ public static class ExposureScanner
     }
 
     /// <summary>Shows only the first 4 characters and length of a secret, plus a little surrounding context.</summary>
-    public static string RedactMatch(string line, Match m)
+    public static string RedactMatch(string line, Match m) => RedactMatch(m, MaskSecrets(line));
+
+    private static string RedactMatch(Match m, string? maskedLine)
     {
+        if (maskedLine is null) return "[Preview unavailable: secret redaction timed out.]";
         var value = m.Value;
         var masked = value.Length <= 8 ? new string('*', value.Length) : value[..4] + $"****[{value.Length} chars]";
-        var before = line[..m.Index];
+        var before = maskedLine[..m.Index];
         before = before.Length > 40 ? "..." + before[^40..] : before;
-        var after = line[(m.Index + m.Length)..];
+        var after = maskedLine[(m.Index + m.Length)..];
         after = after.Length > 20 ? after[..20] + "..." : after;
-        return AgentTrafficAnalyzer.Redact(before + masked + after).Trim();
+        return (before + masked + after).Trim();
     }
 
-    private static string Snippet(string line, Match m)
+    private static string Snippet(Match m, string? maskedLine)
     {
+        if (maskedLine is null) return "[Preview unavailable: secret redaction timed out.]";
         var start = Math.Max(0, m.Index - 40);
-        var len = Math.Min(line.Length - start, m.Length + 80);
-        return AgentTrafficAnalyzer.Redact(line.Substring(start, len)).Trim();
+        var len = Math.Min(maskedLine.Length - start, m.Length + 80);
+        return maskedLine.Substring(start, len).Trim();
+    }
+
+    private static string? MaskSecrets(string line)
+    {
+        var masked = line.ToCharArray();
+        try
+        {
+            foreach (var pattern in SecretRules.Select(rule => rule.Pattern)
+                         .Concat(AgentTrafficAnalyzer.CredentialPatterns.Select(rule => rule.Pattern)))
+            {
+                foreach (Match match in pattern.Matches(line))
+                    Array.Fill(masked, '*', match.Index, match.Length);
+            }
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return null;
+        }
+        return new string(masked);
     }
 
     public static string ToCsv(ExposureScanResult result)

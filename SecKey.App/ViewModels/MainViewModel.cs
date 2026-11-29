@@ -140,10 +140,7 @@ public sealed partial class MainViewModel : ObservableObject
     }
 
     [RelayCommand]
-    private void Exit()
-    {
-        System.Windows.Application.Current.Shutdown();
-    }
+    private Task ExitAsync() => App.Current.RequestShutdownAsync();
 
     // View Menu Commands
     [RelayCommand]
@@ -285,7 +282,7 @@ public sealed partial class MainViewModel : ObservableObject
             }
 
             MessageBox.Show(install.Message, "SecKey Updates", MessageBoxButton.OK, MessageBoxImage.Information);
-            Application.Current.Shutdown();
+            await App.Current.RequestShutdownAsync();
         }
         catch (Exception ex)
         {

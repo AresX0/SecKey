@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using SecKey.Core;
 
@@ -18,6 +19,7 @@ public sealed class AgentDefensePostureService
     private const string GlobalAdminRoleId = "62e90394-69f5-4237-9190-012177145e10";
     private const string PhishingResistantStrengthId = "00000000-0000-0000-0000-000000000004";
     private const int MaxApplicationsScanned = 5000;
+    private const int MaxCredentialAuditEvents = 20_000;
 
     private static readonly HashSet<string> PrivilegedRoleTemplateIds = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -90,6 +92,28 @@ public sealed class AgentDefensePostureService
                     beta: false, limit: MaxApplicationsScanned);
                 findings.AddRange(EvaluateApplicationCredentials(apps, _time.GetUtcNow()));
             });
+
+        progress?.Report("Reading application credential audit events...");
+        await Guard(findings, "Workload identities", "Credentials added in the last 14 days",
+            Learn + "entra/identity/monitoring-health/concept-audit-logs", async () =>
+            {
+                var now = _time.GetUtcNow();
+                var since = now.AddDays(-14).UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss'Z'", System.Globalization.CultureInfo.InvariantCulture);
+                var audits = new List<JsonNode>();
+                var truncated = false;
+                await foreach (var audit in _graph.PagedAsync(
+                    $"auditLogs/directoryAudits?$filter=activityDateTime ge {since}&$orderby=activityDateTime desc&$top=999",
+                    beta: false, ct))
+                {
+                    if (audits.Count >= MaxCredentialAuditEvents)
+                    {
+                        truncated = true;
+                        break;
+                    }
+                    audits.Add(audit);
+                }
+                findings.Add(EvaluateCredentialAudit(audits, now, truncated));
+            }, "Consent AuditLog.Read.All and use an account with an appropriate audit-log reader role.");
 
         await Guard(findings, "Workload identities", "Default app management policy",
             Learn + "entra/identity/enterprise-apps/tutorial-enforce-secret-standards", async () =>
@@ -184,14 +208,15 @@ public sealed class AgentDefensePostureService
         return findings;
     }
 
-    private async Task Guard(List<PostureFinding> findings, string area, string control, string doc, Func<Task> check)
+    private async Task Guard(List<PostureFinding> findings, string area, string control, string doc, Func<Task> check,
+        string? permissionRecommendation = null)
     {
         try { await check(); }
         catch (SecKeyException ex) when (ex.StatusCode is 401 or 403)
         {
             findings.Add(new(area, control, PostureStatus.NotEvaluated,
                 "Signed-in account lacks permission for this read (HTTP " + ex.StatusCode + ").",
-                "Sign in with a Security Reader / Global Reader account and consent Policy.Read.All and RoleManagement.Read.Directory.", doc));
+                permissionRecommendation ?? "Sign in with a Security Reader / Global Reader account and consent Policy.Read.All and RoleManagement.Read.Directory.", doc));
         }
         catch (SecKeyException ex)
         {
@@ -223,28 +248,58 @@ public sealed class AgentDefensePostureService
         var reportOnly = policies.Count(p => string.Equals(Str(p["state"]), "enabledForReportingButNotEnforced", StringComparison.OrdinalIgnoreCase));
 
         bool AllUsers(JsonNode p) => Values(p["conditions"]?["users"]?["includeUsers"]).Contains("All", StringComparer.OrdinalIgnoreCase);
-        bool AllApps(JsonNode p) => Values(p["conditions"]?["applications"]?["includeApplications"]).Contains("All", StringComparer.OrdinalIgnoreCase);
-        bool Grants(JsonNode p, string control) => Values(p["grantControls"]?["builtInControls"]).Contains(control, StringComparer.OrdinalIgnoreCase);
-        bool RequiresMfa(JsonNode p) => Grants(p, "mfa") || p["grantControls"]?["authenticationStrength"] is not null;
+        bool AllClients(JsonNode p) => Values(p["conditions"]?["clientAppTypes"]).Contains("all", StringComparer.OrdinalIgnoreCase);
         bool TargetsAdminRoles(JsonNode p) => Values(p["conditions"]?["users"]?["includeRoles"]).Any(PrivilegedRoleTemplateIds.Contains);
+        bool RequiresMfa(JsonNode p) => RequiresGrant(p, c => c.Equals("mfa", StringComparison.OrdinalIgnoreCase), IsMfaStrength);
+        bool RequiresPhishingResistant(JsonNode p) => RequiresGrant(p, _ => false,
+            s => string.Equals(Str(s["id"]), PhishingResistantStrengthId, StringComparison.OrdinalIgnoreCase));
+        bool RequiresManagedDevice(JsonNode p) => RequiresGrant(p, c =>
+            c.Equals("compliantDevice", StringComparison.OrdinalIgnoreCase) || c.Equals("domainJoinedDevice", StringComparison.OrdinalIgnoreCase));
+        bool RequiresBlock(JsonNode p) => RequiresGrant(p, c => c.Equals("block", StringComparison.OrdinalIgnoreCase));
 
-        var mfaAll = enabled.Any(p => AllUsers(p) && AllApps(p) && RequiresMfa(p));
-        yield return new("Conditional Access", "MFA for all users", mfaAll ? PostureStatus.Pass : PostureStatus.Fail,
-            mfaAll ? "An enabled policy requires MFA for all users and all resources." : "No enabled all-users/all-resources MFA policy found.",
+        HashSet<string> AdminCoverage(Func<JsonNode, bool> required)
+        {
+            var covered = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var policy in enabled.Where(p => HasBroadScope(p) && AllClients(p) && required(p)))
+            {
+                if (AllUsers(policy))
+                    covered.UnionWith(PrivilegedRoleTemplateIds);
+                else
+                    covered.UnionWith(Values(policy["conditions"]?["users"]?["includeRoles"]).Where(PrivilegedRoleTemplateIds.Contains));
+            }
+            return covered;
+        }
+
+        var mfaAll = enabled.Any(p => AllUsers(p) && HasBroadScope(p) && AllClients(p) && RequiresMfa(p));
+        var hasMfa = enabled.Any(RequiresMfa);
+        yield return new("Conditional Access", "MFA for all users", mfaAll ? PostureStatus.Pass : hasMfa ? PostureStatus.Warn : PostureStatus.Fail,
+            mfaAll ? "An enabled policy requires MFA for all users and resources without exclusions."
+                : hasMfa ? "MFA policies exist, but all-user/all-resource coverage cannot be confirmed."
+                : "No enabled policy was found that requires MFA.",
             "ARTEX sprays passwords at machine speed. Require MFA for every user (exclude only break-glass accounts).",
             Learn + "entra/identity/conditional-access/policy-all-users-mfa-strength");
 
-        var phishAdmin = enabled.Any(p => (TargetsAdminRoles(p) || AllUsers(p)) &&
-            string.Equals(Str(p["grantControls"]?["authenticationStrength"]?["id"]), PhishingResistantStrengthId, StringComparison.OrdinalIgnoreCase));
-        yield return new("Conditional Access", "Phishing-resistant MFA for admins", phishAdmin ? PostureStatus.Pass : PostureStatus.Fail,
-            phishAdmin ? "Admin roles require the phishing-resistant authentication strength." : "No policy enforces phishing-resistant strength for admin roles.",
+        var phishCoverage = AdminCoverage(RequiresPhishingResistant);
+        var phishAdmin = PrivilegedRoleTemplateIds.IsSubsetOf(phishCoverage);
+        var hasPhish = enabled.Any(p => (TargetsAdminRoles(p) || AllUsers(p)) &&
+            string.Equals(Str(p["grantControls"]?["authenticationStrength"]?["id"]),
+                PhishingResistantStrengthId, StringComparison.OrdinalIgnoreCase));
+        yield return new("Conditional Access", "Phishing-resistant MFA for admins", phishAdmin ? PostureStatus.Pass : hasPhish ? PostureStatus.Warn : PostureStatus.Fail,
+            phishAdmin ? "All selected privileged roles require phishing-resistant strength across resources."
+                : hasPhish ? $"Complete coverage cannot be confirmed; {phishCoverage.Count} of {PrivilegedRoleTemplateIds.Count} selected privileged roles are covered by broad policies."
+                : "No policy enforces phishing-resistant strength for admin roles.",
             "Require passkeys / FIDO2 / Windows Hello for Business for privileged roles so harvested OTPs cannot be replayed.",
             Learn + "entra/identity/conditional-access/policy-admin-phish-resistant-mfa");
 
-        var legacy = enabled.Any(p => Grants(p, "block") &&
-            Values(p["conditions"]?["clientAppTypes"]).Any(v => v.Equals("exchangeActiveSync", StringComparison.OrdinalIgnoreCase) || v.Equals("other", StringComparison.OrdinalIgnoreCase)));
-        yield return new("Conditional Access", "Block legacy authentication", legacy ? PostureStatus.Pass : PostureStatus.Fail,
-            legacy ? "Legacy authentication is blocked." : "No enabled policy blocks legacy authentication client types.",
+        var blockedClients = enabled.Where(p => AllUsers(p) && HasBroadScope(p) && RequiresBlock(p))
+            .SelectMany(p => Values(p["conditions"]?["clientAppTypes"])).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var legacy = blockedClients.Contains("all") || blockedClients.Contains("exchangeActiveSync") && blockedClients.Contains("other");
+        var hasLegacyBlock = enabled.Any(p => RequiresBlock(p) && Values(p["conditions"]?["clientAppTypes"])
+            .Any(v => v.Equals("all", StringComparison.OrdinalIgnoreCase) || v.Equals("exchangeActiveSync", StringComparison.OrdinalIgnoreCase) || v.Equals("other", StringComparison.OrdinalIgnoreCase)));
+        yield return new("Conditional Access", "Block legacy authentication", legacy ? PostureStatus.Pass : hasLegacyBlock ? PostureStatus.Warn : PostureStatus.Fail,
+            legacy ? "Enabled policies block both legacy client types for all users and resources without exclusions."
+                : hasLegacyBlock ? "Legacy-authentication blocking exists, but tenant-wide coverage cannot be confirmed."
+                : "No enabled policy blocks legacy authentication client types.",
             "Legacy protocols bypass MFA and are the first target of automated spraying.",
             Learn + "entra/identity/conditional-access/policy-block-legacy-authentication");
 
@@ -262,9 +317,11 @@ public sealed class AgentDefensePostureService
             "Restrict single-tenant service principals to trusted locations so stolen client secrets fail elsewhere (Workload Identities Premium).",
             Learn + "entra/identity/conditional-access/workload-identity");
 
-        var compliantAdmin = enabled.Any(p => TargetsAdminRoles(p) && (Grants(p, "compliantDevice") || Grants(p, "domainJoinedDevice")));
+        var deviceCoverage = AdminCoverage(RequiresManagedDevice);
+        var compliantAdmin = PrivilegedRoleTemplateIds.IsSubsetOf(deviceCoverage);
         yield return new("Conditional Access", "Compliant device for admins", compliantAdmin ? PostureStatus.Pass : PostureStatus.Warn,
-            compliantAdmin ? "Admin roles require a compliant or hybrid-joined device." : "Admin roles are not bound to managed devices.",
+            compliantAdmin ? "All selected privileged roles require a compliant or hybrid-joined device across resources."
+                : $"Complete coverage cannot be confirmed; {deviceCoverage.Count} of {PrivilegedRoleTemplateIds.Count} selected privileged roles are covered by broad policies.",
             "Require privileged sessions from compliant (ideally PAW) devices.",
             Learn + "security/privileged-access-workstations/privileged-access-devices");
 
@@ -275,6 +332,75 @@ public sealed class AgentDefensePostureService
                 Learn + "entra/identity/conditional-access/policy-all-users-mfa-strength");
     }
 
+    private static bool RequiresGrant(JsonNode policy, Func<string, bool> builtIn, Func<JsonNode, bool>? strength = null)
+    {
+        var grants = policy["grantControls"];
+        var alternatives = Values(grants?["builtInControls"]).Select(builtIn).ToList();
+        if (grants?["authenticationStrength"] is { } authenticationStrength)
+            alternatives.Add(strength?.Invoke(authenticationStrength) ?? false);
+        alternatives.AddRange(Values(grants?["customAuthenticationFactors"]).Select(_ => false));
+        alternatives.AddRange(Values(grants?["termsOfUse"]).Select(_ => false));
+        if (alternatives.Count == 0) return false;
+        var operation = Str(grants?["operator"]);
+        if (operation.Equals("AND", StringComparison.OrdinalIgnoreCase)) return alternatives.Any(v => v);
+        if (operation.Equals("OR", StringComparison.OrdinalIgnoreCase)) return alternatives.All(v => v);
+        return alternatives.Count == 1 && alternatives[0];
+    }
+
+    private static bool IsMfaStrength(JsonNode strength)
+    {
+        var id = Str(strength["id"]);
+        return id.Equals("00000000-0000-0000-0000-000000000002", StringComparison.OrdinalIgnoreCase)
+            || id.Equals("00000000-0000-0000-0000-000000000003", StringComparison.OrdinalIgnoreCase)
+            || id.Equals(PhishingResistantStrengthId, StringComparison.OrdinalIgnoreCase)
+            || Str(strength["requirementsSatisfied"]).Equals("mfa", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool HasBroadScope(JsonNode policy)
+    {
+        var conditions = policy["conditions"];
+        var users = conditions?["users"];
+        var apps = conditions?["applications"];
+        if (!Values(apps?["includeApplications"]).Contains("All", StringComparer.OrdinalIgnoreCase)
+            || Values(apps?["excludeApplications"]).Any()
+            || HasConfiguredValue(apps?["applicationFilter"])
+            || Values(users?["excludeUsers"]).Any()
+            || Values(users?["excludeGroups"]).Any()
+            || Values(users?["excludeRoles"]).Any()
+            || HasConfiguredValue(users?["excludeGuestsOrExternalUsers"]))
+            return false;
+
+        if (HasRestrictedSelection(conditions?["locations"], "includeLocations", "excludeLocations")
+            || HasRestrictedSelection(conditions?["platforms"], "includePlatforms", "excludePlatforms"))
+            return false;
+        foreach (var key in new[] { "signInRiskLevels", "userRiskLevels", "servicePrincipalRiskLevels",
+                     "insiderRiskLevels", "devices", "authenticationFlows" })
+            if (HasConfiguredValue(conditions?[key])) return false;
+        return true;
+    }
+
+    private static bool HasRestrictedSelection(JsonNode? node, string includeProperty, string excludeProperty)
+    {
+        if (node is null) return false;
+        if (node is not JsonObject obj) return true;
+        if (HasConfiguredValue(obj[excludeProperty])
+            || obj.Any(pair => pair.Key != "@odata.type" && pair.Key != includeProperty
+                && pair.Key != excludeProperty && HasConfiguredValue(pair.Value)))
+            return true;
+        var included = obj[includeProperty];
+        return included is not null && (included is not JsonArray array
+            || array.Count > 0 && !Values(array).Contains("all", StringComparer.OrdinalIgnoreCase));
+    }
+
+    private static bool HasConfiguredValue(JsonNode? node) => node switch
+    {
+        null => false,
+        JsonArray array => array.Any(HasConfiguredValue),
+        JsonObject obj => obj.Any(pair => pair.Key != "@odata.type" && HasConfiguredValue(pair.Value)),
+        JsonValue value => !string.IsNullOrWhiteSpace(Str(value)),
+        _ => false
+    };
+
     internal static IEnumerable<PostureFinding> EvaluateAuthorizationPolicy(JsonNode? node)
     {
         var perms = node?["defaultUserRolePermissions"];
@@ -284,12 +410,19 @@ public sealed class AgentDefensePostureService
             "Set 'Users can register applications' to No so a compromised user cannot mint new app credentials.",
             Learn + "entra/identity/role-based-access-control/delegate-app-roles");
 
-        var grants = Values(perms?["permissionGrantPoliciesAssigned"]).ToList();
-        var legacyAll = grants.Any(g => g.Contains("microsoft-user-default-legacy", StringComparison.OrdinalIgnoreCase));
-        var low = grants.Any(g => g.Contains("microsoft-user-default-low", StringComparison.OrdinalIgnoreCase));
+        var grantNode = perms?["permissionGrantPoliciesAssigned"];
+        var grants = Values(grantNode).ToList();
+        var legacyAll = grants.Contains("managePermissionGrantsForSelf.microsoft-user-default-legacy", StringComparer.OrdinalIgnoreCase);
+        var low = grants.Contains("managePermissionGrantsForSelf.microsoft-user-default-low", StringComparer.OrdinalIgnoreCase);
+        var unknown = grants.Any(g => !g.Equals("managePermissionGrantsForSelf.microsoft-user-default-legacy", StringComparison.OrdinalIgnoreCase)
+            && !g.Equals("managePermissionGrantsForSelf.microsoft-user-default-low", StringComparison.OrdinalIgnoreCase));
         yield return new("Entra ID", "User consent to apps",
-            legacyAll ? PostureStatus.Fail : low ? PostureStatus.Warn : PostureStatus.Pass,
-            legacyAll ? "Users can consent to any app." : low ? "Users can consent to low-impact permissions from verified publishers." : "User consent disabled.",
+            grantNode is not JsonArray ? PostureStatus.NotEvaluated
+                : legacyAll ? PostureStatus.Fail : low || unknown ? PostureStatus.Warn : PostureStatus.Pass,
+            grantNode is not JsonArray ? "User consent policy assignments were not returned."
+                : legacyAll ? "Users can consent to any app."
+                : unknown ? "Custom or unrecognized user-consent policies require review."
+                : low ? "Users can consent to low-impact permissions from verified publishers." : "User consent disabled.",
             "Disable user consent or limit it to verified publishers; enable the admin consent workflow.",
             Learn + "entra/identity/enterprise-apps/configure-user-consent");
     }
@@ -323,22 +456,8 @@ public sealed class AgentDefensePostureService
     {
         int withSecrets = 0, longLived = 0, expired = 0;
         var longLivedNames = new List<string>();
-        var recentNames = new List<string>();
-        int recent = 0;
         foreach (var app in apps)
         {
-            foreach (var credKind in new[] { "passwordCredentials", "keyCredentials" })
-            {
-                if (app[credKind] is not JsonArray creds) continue;
-                foreach (var c in creds)
-                {
-                    if (Date(c?["startDateTime"]) is { } added && added <= now && (now - added).TotalDays <= 14)
-                    {
-                        recent++;
-                        if (recentNames.Count < 10) recentNames.Add(Str(app["displayName"]));
-                    }
-                }
-            }
             if (app["passwordCredentials"] is not JsonArray secrets || secrets.Count == 0) continue;
             withSecrets++;
             foreach (var s in secrets)
@@ -366,10 +485,108 @@ public sealed class AgentDefensePostureService
             $"{expired} expired secret(s) still present.",
             "Remove expired credentials; sign-in errors 7000215/7000222 from unknown IPs indicate someone is trying old secrets.",
             Learn + "entra/architecture/security-operations-applications");
-        yield return new("Workload identities", "Credentials added in the last 14 days", recent == 0 ? PostureStatus.Pass : PostureStatus.Warn,
-            recent == 0 ? "None found." : $"{recent} new secret/certificate(s); e.g. {string.Join(", ", recentNames.Distinct())}",
-            "Confirm each new credential was an approved change - ARTEX adds credentials to existing apps for persistence.",
-            Learn + "security/operations/incident-response-playbook-compromised-malicious-app");
+    }
+
+    internal static PostureFinding EvaluateCredentialAudit(IReadOnlyList<JsonNode> audits, DateTimeOffset now, bool truncated)
+    {
+        var added = 0;
+        var uncertain = 0;
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var audit in audits)
+        {
+            var activity = Str(audit["activityDisplayName"]);
+            var credentialActivity = activity.Contains("Certificates and secrets management", StringComparison.OrdinalIgnoreCase)
+                || activity.Contains("service principal credentials", StringComparison.OrdinalIgnoreCase);
+            var targets = audit["targetResources"] as JsonArray;
+            var hasCredentialDescription = targets?.Any(target =>
+                target?["modifiedProperties"] is JsonArray properties && properties.Any(property =>
+                    Str(property?["displayName"]).Equals("KeyDescription", StringComparison.OrdinalIgnoreCase))) == true;
+            var category = Str(audit["category"]);
+            if (!category.Equals("ApplicationManagement", StringComparison.OrdinalIgnoreCase))
+            {
+                if (category.Length == 0 && (credentialActivity || hasCredentialDescription)) uncertain++;
+                continue;
+            }
+            var result = Str(audit["result"]);
+            if (!result.Equals("success", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!result.Equals("failure", StringComparison.OrdinalIgnoreCase)
+                    && (credentialActivity || hasCredentialDescription))
+                    uncertain++;
+                continue;
+            }
+            if (Date(audit["activityDateTime"]) is not { } when)
+            {
+                if (credentialActivity || hasCredentialDescription) uncertain++;
+                continue;
+            }
+            if (when < now.AddDays(-14) || when > now) continue;
+
+            var hasDescription = false;
+            if (targets is not null)
+            {
+                foreach (var target in targets)
+                {
+                    if (target?["modifiedProperties"] is not JsonArray properties) continue;
+                    foreach (var property in properties.Where(p =>
+                                 Str(p?["displayName"]).Equals("KeyDescription", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        hasDescription = true;
+                        if (!TryCredentialIds(property?["oldValue"], out var oldIds)
+                            || !TryCredentialIds(property?["newValue"], out var newIds))
+                        {
+                            uncertain++;
+                            continue;
+                        }
+                        newIds.ExceptWith(oldIds);
+                        if (newIds.Count == 0) continue;
+                        added += newIds.Count;
+                        var name = Str(target?["displayName"]);
+                        if (name.Length > 0) names.Add(name);
+                    }
+                }
+            }
+            if (credentialActivity && !hasDescription) uncertain++;
+        }
+
+        var details = added > 0
+            ? $"{added} credential addition(s) found in audit events{(names.Count > 0 ? $"; e.g. {string.Join(", ", names.Take(10))}" : "")}."
+            : "No credential additions were confirmed in the available audit events.";
+        if (uncertain > 0) details += $" {uncertain} credential-change event(s) need manual review.";
+        if (truncated) details += $" Audit scan stopped after {MaxCredentialAuditEvents} events.";
+        details += " Audit retention may be shorter than 14 days, so coverage cannot be guaranteed.";
+        return new("Workload identities", "Credentials added in the last 14 days",
+            added > 0 || uncertain > 0 ? PostureStatus.Warn : PostureStatus.NotEvaluated, details,
+            "Review credential additions and ambiguous changes in Entra audit logs; verify retention covers the requested period.",
+            Learn + "entra/identity/monitoring-health/concept-audit-logs");
+    }
+
+    private static bool TryCredentialIds(JsonNode? value, out HashSet<Guid> ids)
+    {
+        ids = [];
+        if (value is not JsonValue jsonValue || !jsonValue.TryGetValue<string>(out var text) || string.IsNullOrWhiteSpace(text))
+            return false;
+        try
+        {
+            if (JsonNode.Parse(text) is not JsonArray entries) return false;
+            foreach (var entry in entries)
+            {
+                var description = Str(entry);
+                const string marker = "KeyIdentifier=";
+                var start = description.IndexOf(marker, StringComparison.OrdinalIgnoreCase);
+                if (start < 0) return false;
+                start += marker.Length;
+                var end = description.IndexOfAny([',', ']'], start);
+                var identifier = (end < 0 ? description[start..] : description[start..end]).Trim();
+                if (!Guid.TryParse(identifier, out var id)) return false;
+                ids.Add(id);
+            }
+            return true;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
     }
 
     internal static readonly HashSet<string> DangerousGraphAppRoles = new(StringComparer.OrdinalIgnoreCase)
@@ -402,23 +619,33 @@ public sealed class AgentDefensePostureService
             entry.Roles.Add(role);
         }
 
-        var external = byPrincipal.Where(p => ownerTenantByPrincipal.TryGetValue(p.Key, out var owner)
-            && !string.IsNullOrEmpty(owner) && !string.Equals(owner, tenantId, StringComparison.OrdinalIgnoreCase)).ToList();
-        var internalApps = byPrincipal.Except(external).ToList();
+        var knownTenant = !string.IsNullOrWhiteSpace(tenantId);
+        var knownOwners = byPrincipal.Where(p => knownTenant && ownerTenantByPrincipal.TryGetValue(p.Key, out var owner)
+            && !string.IsNullOrWhiteSpace(owner)).ToList();
+        var external = knownOwners.Where(p => !string.Equals(ownerTenantByPrincipal[p.Key], tenantId, StringComparison.OrdinalIgnoreCase)).ToList();
+        var internalApps = knownOwners.Except(external).ToList();
+        var unknown = byPrincipal.Except(knownOwners).ToList();
 
         static string Describe(IEnumerable<KeyValuePair<string, (string Name, HashSet<string> Roles)>> items) =>
             string.Join("; ", items.Take(8).Select(p => $"{p.Value.Name} [{string.Join(", ", p.Value.Roles.Take(4))}]"));
 
         yield return new("Workload identities", "Third-party apps with high-impact Graph permissions",
-            external.Count == 0 ? PostureStatus.Pass : PostureStatus.Fail,
-            external.Count == 0 ? "None found." : $"{external.Count} vendor app(s): {Describe(external)}",
+            external.Count > 0 ? PostureStatus.Fail : unknown.Count > 0 ? PostureStatus.NotEvaluated : PostureStatus.Pass,
+            external.Count > 0 ? $"{external.Count} vendor app(s): {Describe(external)}"
+                : unknown.Count > 0 ? "No vendor apps identified; some app ownership is unknown." : "None found.",
             "Review each multi-tenant vendor app; remove unused grants, restrict with CA for workload identities, and monitor its sign-ins (Storm-0940 abused a vendor app).",
             Learn + "security/operations/incident-response-playbook-compromised-malicious-app");
         yield return new("Workload identities", "Tenant apps with high-impact Graph permissions",
-            internalApps.Count == 0 ? PostureStatus.Pass : PostureStatus.Warn,
-            internalApps.Count == 0 ? "None found." : $"{internalApps.Count} app(s): {Describe(internalApps)}",
+            internalApps.Count > 0 ? PostureStatus.Warn : unknown.Count > 0 ? PostureStatus.NotEvaluated : PostureStatus.Pass,
+            internalApps.Count > 0 ? $"{internalApps.Count} app(s): {Describe(internalApps)}"
+                : unknown.Count > 0 ? "No tenant apps identified; some app ownership is unknown." : "None found.",
             "Scope permissions down (e.g. Sites.Selected, RBAC for applications) and move these apps to managed identities or certificates.",
             Learn + "entra/identity/enterprise-apps/migrate-applications-from-secrets");
+        if (unknown.Count > 0)
+            yield return new("Workload identities", "Apps with unknown ownership and high-impact Graph permissions",
+                PostureStatus.Warn, $"{unknown.Count} app(s): {Describe(unknown)}",
+                "Determine the owning tenant and review the app's permissions.",
+                Learn + "entra/identity/enterprise-apps/migrate-applications-from-secrets");
     }
 
     internal static PostureFinding EvaluatePasswordSettings(IReadOnlyList<JsonNode> settings)

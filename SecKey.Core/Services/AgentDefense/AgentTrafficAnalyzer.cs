@@ -114,7 +114,7 @@ public static class AgentTrafficAnalyzer
         @"\$\(|`[^`]+`|;\s*(curl|wget|bash|sh|id|whoami|cat|nc)\b|\|\s*(bash|sh)\b|\(\)\s*\{\s*:;\s*\}",
         RegexOptions.IgnoreCase | RegexOptions.Compiled | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(250));
 
-    private static readonly (string Provider, Regex Pattern)[] CredentialPatterns =
+    internal static readonly (string Provider, Regex Pattern)[] CredentialPatterns =
     [
         ("Anthropic", new Regex(@"sk-ant-(api|admin)\d{2}-[A-Za-z0-9_\-]{20,}", RegexOptions.Compiled | RegexOptions.CultureInvariant)),
         ("OpenAI", new Regex(@"sk-(proj|svcacct|admin)-[A-Za-z0-9_\-]{20,}", RegexOptions.Compiled | RegexOptions.CultureInvariant)),

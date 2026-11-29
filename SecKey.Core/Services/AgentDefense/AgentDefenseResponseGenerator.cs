@@ -108,7 +108,7 @@ public static partial class AgentDefenseResponseGenerator
         if (options.BlockIps.Count > 50)
             throw new ArgumentException("Block at most 50 exact IPs; agents rotate addresses, so rely on behaviour rules beyond that.");
         foreach (var ip in options.BlockIps)
-            if (!IPAddress.TryParse(ip.Trim(), out var parsed) || IPAddress.IsLoopback(parsed) || parsed.Equals(IPAddress.Any) || parsed.Equals(IPAddress.IPv6Any))
+            if (!IPAddress.TryParse(ip.Trim(), out var parsed) || !PublicIpAddress.IsPublic(parsed))
                 throw new ArgumentException($"'{ip}' is not a valid public IP address.");
         if (options.EvidenceLookbackDays is < 1 or > 30)
             throw new ArgumentException("Evidence lookback must be between 1 and 30 days.");
@@ -155,13 +155,37 @@ function Act([string]$Message, [scriptblock]$Action) {
     else { Write-Host "    [DRY RUN] $Message" -ForegroundColor DarkGray }
 }
 function Save($Object, [string]$Name) {
-    $Object | ConvertTo-Json -Depth 20 | Set-Content -Path (Join-Path $EvidencePath "$Name.json") -Encoding utf8
+    $json = if ($null -eq $Object) { 'null' } else { ConvertTo-Json -InputObject $Object -Depth 20 }
+    Set-Content -Path (Join-Path $EvidencePath "$Name.json") -Value $json -Encoding utf8
+}
+function Get-GraphEvidence([string]$Uri) {
+    $values = [System.Collections.Generic.List[object]]::new()
+    $seen = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    while ($Uri) {
+        [uri]$next = $null
+        if (-not [uri]::TryCreate($Uri, [UriKind]::Absolute, [ref]$next) -or
+            $next.Scheme -ne 'https' -or $next.Host -ne 'graph.microsoft.com' -or
+            -not $next.IsDefaultPort -or $next.UserInfo) {
+            throw "Refusing to follow an evidence link outside https://graph.microsoft.com."
+        }
+        if (-not $seen.Add($Uri)) { throw "Graph evidence pagination returned a repeated link." }
+        $page = Invoke-MgGraphRequest -Method GET -OutputType PSObject -Uri $Uri
+        if (-not $page.PSObject.Properties['value'] -or $null -eq $page.value) {
+            throw "Graph evidence response did not contain a value collection."
+        }
+        foreach ($item in $page.value) { $values.Add($item) }
+        $Uri = [string]$page.'@odata.nextLink'
+    }
+    return $values.ToArray()
 }
 
-foreach ($m in 'Microsoft.Graph.Authentication','Microsoft.Graph.Applications','Microsoft.Graph.Users.Actions','Microsoft.Graph.Identity.SignIns','Microsoft.Graph.Identity.Governance') {
+$modules = @('Microsoft.Graph.Authentication','Microsoft.Graph.Applications','Microsoft.Graph.Users.Actions','Microsoft.Graph.Identity.SignIns','Microsoft.Graph.Identity.Governance')
+if ($UserPrincipalName) { $modules += 'Microsoft.Graph.Users' }
+foreach ($m in $modules) {
     if (-not (Get-Module -ListAvailable -Name $m)) { throw "Install-Module Microsoft.Graph -Scope CurrentUser (missing $m)" }
 }
 $scopes = @('Application.ReadWrite.All','AuditLog.Read.All','Directory.Read.All','RoleManagement.Read.Directory','Policy.Read.All','Policy.ReadWrite.ConditionalAccess','User.RevokeSessions.All','User.EnableDisableAccount.All')
+if ($UserPrincipalName) { $scopes += 'UserAuthenticationMethod.Read.All' }
 Connect-MgGraph -Scopes $scopes -NoWelcome
 New-Item -ItemType Directory -Path $EvidencePath -Force | Out-Null
 $since = (Get-Date).ToUniversalTime().AddDays(-$LookbackDays).ToString('yyyy-MM-ddTHH:mm:ssZ')
@@ -178,29 +202,60 @@ if (-not $sp) { Write-Warning "No service principal for $AppId in this tenant." 
 Save $sp  'servicePrincipal'
 Save $app 'application'
 if ($sp) {
-    Save (Get-MgRoleManagementDirectoryRoleAssignment -Filter "principalId eq '$($sp.Id)'" -All) 'directoryRoleAssignments'
-    Save (Get-MgServicePrincipalAppRoleAssignment -ServicePrincipalId $sp.Id -All) 'appRoleAssignments'
-    Save (Get-MgServicePrincipalOauth2PermissionGrant -ServicePrincipalId $sp.Id -All) 'oauth2PermissionGrants'
-    Save (Get-MgServicePrincipalOwner -ServicePrincipalId $sp.Id -All) 'servicePrincipalOwners'
-    $signIns = Invoke-MgGraphRequest -Method GET -OutputType PSObject -Uri ("https://graph.microsoft.com/beta/auditLogs/signIns?`$filter=createdDateTime ge $since and appId eq '$AppId' and signInEventTypes/any(t: t eq 'servicePrincipal')&`$top=999")
-    Save $signIns.value 'servicePrincipalSignIns'
-    $audits = Invoke-MgGraphRequest -Method GET -OutputType PSObject -Uri ("https://graph.microsoft.com/v1.0/auditLogs/directoryAudits?`$filter=activityDateTime ge $since and targetResources/any(t: t/id eq '$($sp.Id)')&`$top=999")
-    Save $audits.value 'directoryAuditsForServicePrincipal'
+    $spCredentials = Get-MgServicePrincipal -ServicePrincipalId $sp.Id -Property Id,PasswordCredentials,KeyCredentials
+    Save $spCredentials 'servicePrincipalCredentials'
+    Save @(Get-MgRoleManagementDirectoryRoleAssignment -Filter "principalId eq '$($sp.Id)'" -All) 'directoryRoleAssignments'
+    Save @(Get-MgServicePrincipalAppRoleAssignment -ServicePrincipalId $sp.Id -All) 'appRoleAssignments'
+    Save @(Get-MgServicePrincipalOauth2PermissionGrant -ServicePrincipalId $sp.Id -All) 'oauth2PermissionGrants'
+    Save @(Get-MgServicePrincipalOwner -ServicePrincipalId $sp.Id -All) 'servicePrincipalOwners'
+    $signIns = @(Get-GraphEvidence ("https://graph.microsoft.com/beta/auditLogs/signIns?`$filter=createdDateTime ge $since and appId eq '$AppId' and signInEventTypes/any(t: t eq 'servicePrincipal')&`$top=999"))
+    Save $signIns 'servicePrincipalSignIns'
+    $audits = @(Get-GraphEvidence ("https://graph.microsoft.com/v1.0/auditLogs/directoryAudits?`$filter=activityDateTime ge $since and targetResources/any(t: t/id eq '$($sp.Id)')&`$top=999"))
+    Save $audits 'directoryAuditsForServicePrincipal'
 }
 if ($app) {
-    Save (Get-MgApplicationFederatedIdentityCredential -ApplicationId $app.Id -All) 'federatedIdentityCredentials'
-    $app.PasswordCredentials | Select-Object KeyId, DisplayName, StartDateTime, EndDateTime, Hint | Format-Table | Out-String | Write-Host
+    $appCredentials = Get-MgApplication -ApplicationId $app.Id -Property Id,PasswordCredentials,KeyCredentials
+    Save $appCredentials 'applicationCredentials'
+    $federatedCredentials = @(Get-MgApplicationFederatedIdentityCredential -ApplicationId $app.Id -All)
+    Save $federatedCredentials 'federatedIdentityCredentials'
+    $appCredentials.PasswordCredentials | Select-Object KeyId, DisplayName, StartDateTime, EndDateTime, Hint | Format-Table | Out-String | Write-Host
 }
+""");
 
+        if (upn.Length > 0)
+            sb.AppendLine("""
+
+# ---------------- User evidence ----------------
+Step "Preserving evidence for user $UserPrincipalName"
+$user = Get-MgUser -UserId $UserPrincipalName -Property Id,UserPrincipalName,AccountEnabled,LastPasswordChangeDateTime
+Save $user 'user'
+Save @(Get-MgUserAuthenticationMethod -UserId $user.Id -All) 'userAuthenticationMethods'
+$userSignIns = @(Get-GraphEvidence ("https://graph.microsoft.com/v1.0/auditLogs/signIns?`$filter=createdDateTime ge $since and userId eq '$($user.Id)'&`$top=999"))
+Save $userSignIns 'userSignIns'
+""");
+
+        if (appId.Length > 0)
+            sb.AppendLine("""
+
+# ---------------- Application / service principal containment ----------------
 Step "Containing app $AppId (do NOT delete - evidence must be preserved)"
 if ($sp) {
     Act "Disable service principal $($sp.DisplayName)" { Update-MgServicePrincipal -ServicePrincipalId $sp.Id -AccountEnabled:$false }
-    foreach ($c in $sp.PasswordCredentials) { Act "Remove SP secret $($c.KeyId) ($($c.DisplayName))" { Remove-MgServicePrincipalPassword -ServicePrincipalId $sp.Id -KeyId $c.KeyId } }
+    foreach ($c in $spCredentials.PasswordCredentials) { Act "Remove SP secret $($c.KeyId) ($($c.DisplayName))" { Remove-MgServicePrincipalPassword -ServicePrincipalId $sp.Id -KeyId $c.KeyId } }
+    if ($spCredentials.KeyCredentials.Count -gt 0) {
+        Act "Remove $($spCredentials.KeyCredentials.Count) service principal certificate credential(s)" {
+            Invoke-MgGraphRequest -Method PATCH -Uri "https://graph.microsoft.com/v1.0/servicePrincipals/$($sp.Id)" -ContentType 'application/json' -Body '{"keyCredentials":[]}' | Out-Null
+        }
+    }
 }
 if ($app) {
-    foreach ($c in $app.PasswordCredentials) { Act "Remove app secret $($c.KeyId) ($($c.DisplayName))" { Remove-MgApplicationPassword -ApplicationId $app.Id -KeyId $c.KeyId } }
-    if ($app.KeyCredentials.Count -gt 0) { Act "Remove $($app.KeyCredentials.Count) certificate credential(s)" { Update-MgApplication -ApplicationId $app.Id -KeyCredentials @() } }
-    foreach ($f in (Get-MgApplicationFederatedIdentityCredential -ApplicationId $app.Id -All)) {
+    foreach ($c in $appCredentials.PasswordCredentials) { Act "Remove app secret $($c.KeyId) ($($c.DisplayName))" { Remove-MgApplicationPassword -ApplicationId $app.Id -KeyId $c.KeyId } }
+    if ($appCredentials.KeyCredentials.Count -gt 0) {
+        Act "Remove $($appCredentials.KeyCredentials.Count) application certificate credential(s)" {
+            Invoke-MgGraphRequest -Method PATCH -Uri "https://graph.microsoft.com/v1.0/applications/$($app.Id)" -ContentType 'application/json' -Body '{"keyCredentials":[]}' | Out-Null
+        }
+    }
+    foreach ($f in $federatedCredentials) {
         Act "Remove federated credential $($f.Name) ($($f.Issuer))" { Remove-MgApplicationFederatedIdentityCredential -ApplicationId $app.Id -FederatedIdentityCredentialId $f.Id }
     }
 } else {
@@ -212,14 +267,7 @@ Write-Host "    Next: rotate every secret in Key Vaults this identity could read
         if (upn.Length > 0)
             sb.AppendLine("""
 
-# ---------------- User ----------------
-Step "Preserving evidence for user $UserPrincipalName"
-$user = Get-MgUser -UserId $UserPrincipalName -Property Id,UserPrincipalName,AccountEnabled,LastPasswordChangeDateTime
-Save $user 'user'
-Save (Get-MgUserAuthenticationMethod -UserId $user.Id -All) 'userAuthenticationMethods'
-$userSignIns = Invoke-MgGraphRequest -Method GET -OutputType PSObject -Uri ("https://graph.microsoft.com/v1.0/auditLogs/signIns?`$filter=createdDateTime ge $since and userId eq '$($user.Id)'&`$top=999")
-Save $userSignIns.value 'userSignIns'
-
+# ---------------- User containment ----------------
 Step "Containing user $UserPrincipalName"
 Act "Revoke all refresh tokens / sessions" { Revoke-MgUserSignInSession -UserId $user.Id | Out-Null }
 if ($DisableUser) { Act "Disable account" { Update-MgUser -UserId $user.Id -AccountEnabled:$false } }

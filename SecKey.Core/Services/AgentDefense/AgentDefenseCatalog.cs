@@ -4,48 +4,51 @@ public sealed record HuntingQuery(string Title, string Platform, string Descript
 
 public sealed record GuidanceLink(string Area, string Title, string WhyItMatters, string Url);
 
-public sealed record EscalationTier(int Tier, string Name, string ScoreRange, string Action, string Guardrail);
-
 /// <summary>
-/// Static knowledge base for the AI agent defense module: ARTEX hunting queries, verified Microsoft Learn guidance,
-/// and the agent-traffic disruption guardrails. Links were verified reachable when added.
+/// Static knowledge base for the AI agent defense module: ARTEX hunting queries and public guidance.
 /// </summary>
 public static class AgentDefenseCatalog
 {
     private const string Learn = "https://learn.microsoft.com/";
 
-    public static IReadOnlyList<EscalationTier> EscalationLadder { get; } =
-    [
-        new(0, "Observe", "0-29", "Log only; build a per-session baseline.", "Never act on a single weak signal."),
-        new(1, "Friction", "30-44", "JavaScript challenge, step-up interaction, slower pagination.", "Allow-list accessibility tools, RPA and partners first."),
-        new(2, "Tarpit", "45-59", "Add latency, shrink page size, cap concurrency per session.", "User agent and client JS are hints only - cannot reach deception on their own."),
-        new(3, "Degrade", "60-79", "Strict rate limits, generic errors, strip verbose metadata.", "Escalate, don't block: humans who trip this must still be able to complete the task."),
-        new(4, "Deceive", "80-89", "Serve inert decoy content / fake wins to the scored session only.", "Requires a high-confidence trigger (honey path, canary reuse, instruction trap). No real PII in decoys."),
-        new(5, "Sinkhole", "90-100", "Route the session to an isolated synthetic backend and alert the SOC.", "Per-service kill switch; log every decoy served for later review."),
-    ];
+    private static readonly GuidanceLink AdminMfaGuidance = new(
+        "Entra ID security", "Phishing-resistant MFA for admins",
+        "Register authentication methods and plan emergency access before requiring phishing-resistant MFA for administrator roles.",
+        Learn + "entra/identity/conditional-access/policy-admin-phish-resistant-mfa");
 
-    public static IReadOnlyList<string> Guardrails { get; } =
-    [
-        "Escalate, don't block - every tier must be reversible and session-scoped.",
-        "User-agent strings and client-side JavaScript signals are hints only; they are trivially spoofed (ARTEX defaults to artex-enrich/* and norma/* but operators can change them).",
-        "Deception (tiers 4-5) only after a high-confidence trigger: honey path, canary token reuse, or instruction-trap compliance.",
-        "Decoys must be inert: no real PII, no working credentials, no executable payloads.",
-        "Keep a kill switch per service and log every decoy served (who, when, which decoy).",
-        "Allow-list accessibility tools, RPA bots and contracted partners before enabling friction.",
-        "Treat anonymizers (Tor, VPN, residential proxies) as a risk signal that raises friction, not a blanket block.",
-        "Run a perception loop: red team replays agent behaviour, blue team tunes signals, green team validates no customer impact.",
-        "Start WAF policies in Detection/Log mode; move to Prevention only after false-positive review.",
-    ];
+    private static readonly GuidanceLink PrivilegedRolesGuidance = new(
+        "Securing privileged access", "Entra role best practices",
+        "Grant administrators only the roles and scope they need; use time-limited access where available.",
+        Learn + "entra/identity/role-based-access-control/best-practices");
 
-    public static IReadOnlyList<string> ArtexBehaviours { get; } =
+    private static readonly GuidanceLink ManagedIdentityGuidance = new(
+        "Secrets & workload identities", "Migrate apps away from secrets",
+        "Use managed identities for supported workloads instead of application secrets.",
+        Learn + "entra/identity/enterprise-apps/migrate-applications-from-secrets");
+
+    private static readonly GuidanceLink SecretScanningGuidance = new(
+        "Secrets & workload identities", "GitHub secret scanning",
+        "Scan repositories for exposed credentials and rotate affected credentials when alerts identify an exposure.",
+        "https://docs.github.com/en/code-security/secret-scanning/introduction/about-secret-scanning");
+
+    private static readonly GuidanceLink LocalAdminGuidance = new(
+        "Securing privileged access", "Windows LAPS",
+        "Manage and rotate local administrator passwords on supported Windows devices.",
+        Learn + "windows-server/identity/laps/laps-overview");
+
+    private static readonly GuidanceLink CompromisedAppGuidance = new(
+        "Response", "Compromised & malicious app playbook",
+        "Follow the documented investigation and containment process for compromised applications.",
+        Learn + "security/operations/incident-response-playbook-compromised-malicious-app");
+
+    public static IReadOnlyList<GuidanceLink> PublicRecommendations { get; } =
     [
-        "Autonomous recon: subdomain/endpoint enumeration, OpenAPI/Swagger, robots.txt, source maps and documentation scraping.",
-        "Machine-speed request cadence with very low timing variance and immediate retry after errors.",
-        "Fetches HTML without loading CSS/JS/images; missing Sec-Fetch-* headers despite a browser user agent.",
-        "Secret hunting: .env, .git/config, appsettings.json, web.config, backup archives, cloud credential files.",
-        "Exploit chaining: SQLi/SSTI/path traversal payloads followed by credential reuse against identity endpoints.",
-        "Identity abuse: password spray, app secret theft, adding credentials to app registrations, then assigning privileged roles.",
-        "Uses discovered secrets for Microsoft Graph and Azure management API calls; tool-call style bursts of read-only enumeration.",
+        AdminMfaGuidance,
+        PrivilegedRolesGuidance,
+        ManagedIdentityGuidance,
+        SecretScanningGuidance,
+        LocalAdminGuidance,
+        CompromisedAppGuidance,
     ];
 
     public static IReadOnlyList<HuntingQuery> HuntingQueries { get; } =
@@ -220,7 +223,7 @@ union isfuzzy=true
   (AzureDiagnostics | where Category == "ApplicationGatewayAccessLog" | project TimeGenerated, ClientIP = clientIP_s, Uri = requestUri_s, UA = userAgent_s)
 | where TimeGenerated > ago(30d)
 | extend U = url_decode(Uri)
-| where U matches regex @"(?i)artx?'|example\.invalid|artex\d+@example\.com|/opt/artex"
+| where U matches regex @"(?i)art(?:ex|x)?'|example\.invalid|artex\d+@example\.com|/opt/artex"
      or UA matches regex @"\$\(|`|;\s*(curl|wget|bash|id|whoami)\b"
 | summarize Hits = count(), Samples = make_set(U, 5), UAs = make_set(UA, 5) by ClientIP
 | order by Hits desc
@@ -307,14 +310,14 @@ web | join kind=inner auth on IP, Bin
         new("Securing privileged access", "Privileged access devices (PAW)", "Dedicated hardened devices for admin work.", Learn + "security/privileged-access-workstations/privileged-access-devices"),
         new("Securing privileged access", "Deployment", "Step-by-step PAW / privileged access deployment.", Learn + "security/privileged-access-workstations/privileged-access-deployment"),
         new("Securing privileged access", "Securing privileged access for hybrid and cloud (Entra)", "Entra-specific privileged access roadmap.", Learn + "entra/identity/role-based-access-control/security-planning"),
-        new("Securing privileged access", "Entra role best practices", "Least privilege, limit Global Administrators, use PIM.", Learn + "entra/identity/role-based-access-control/best-practices"),
+        PrivilegedRolesGuidance,
         new("Securing privileged access", "Emergency access accounts", "Break-glass accounts excluded correctly from CA and monitored.", Learn + "entra/identity/role-based-access-control/security-emergency-access"),
         new("Securing privileged access", "Delegate app management roles", "Avoid granting broad app admin rights that let attackers add credentials.", Learn + "entra/identity/role-based-access-control/delegate-app-roles"),
         new("Securing privileged access", "Privileged Identity Management", "Just-in-time, approval-gated role activation (ARTEX mitigation).", Learn + "entra/id-governance/privileged-identity-management/pim-configure"),
-        new("Securing privileged access", "Windows LAPS", "Unique rotated local admin passwords stop lateral movement.", Learn + "windows-server/identity/laps/laps-overview"),
+        LocalAdminGuidance,
 
         // Entra ID security
-        new("Entra ID security", "Phishing-resistant MFA for admins", "ARTEX mitigation: require phishing-resistant strength for admin roles.", Learn + "entra/identity/conditional-access/policy-admin-phish-resistant-mfa"),
+        AdminMfaGuidance,
         new("Entra ID security", "MFA strength for all users", "ARTEX mitigation: require MFA for every sign-in.", Learn + "entra/identity/conditional-access/policy-all-users-mfa-strength"),
         new("Entra ID security", "Block legacy authentication", "Legacy protocols bypass MFA and are the first thing sprayed.", Learn + "entra/identity/conditional-access/policy-block-legacy-authentication"),
         new("Entra ID security", "Conditional Access for workload identities", "Restrict service principals to known locations (stolen secrets become useless elsewhere).", Learn + "entra/identity/conditional-access/workload-identity"),
@@ -375,11 +378,11 @@ web | join kind=inner auth on IP, Bin
         new("ARTEX mitigations", "Storm-0940 ARTEX supply-chain campaign", "Compromised multi-tenant vendor app used against 2,250+ tenants.", "https://www.microsoft.com/en-us/security/blog/2026/10/21/storm-0940-uses-artex-agentic-ai-connectwise-supply-chain-compromise/"),
 
         // Secrets & workload identity hygiene (Nov 2026 guidance)
-        new("Secrets & workload identities", "Migrate apps away from secrets", "Managed identities / federated credentials remove secrets ARTEX can harvest.", Learn + "entra/identity/enterprise-apps/migrate-applications-from-secrets"),
+        ManagedIdentityGuidance,
         new("Secrets & workload identities", "App management policies", "Block new password secrets and cap secret lifetime tenant-wide.", Learn + "entra/identity/enterprise-apps/configure-app-management-policies"),
         new("Secrets & workload identities", "Defender for Cloud secrets scanning", "Finds secrets on VMs, containers and code repos.", Learn + "azure/defender-for-cloud/secrets-scanning"),
         new("Secrets & workload identities", "GitHub Advanced Security for Azure DevOps", "Secret scanning + push protection for ADO repos.", Learn + "azure/devops/repos/security/github-advanced-security-secret-scanning"),
-        new("Secrets & workload identities", "GitHub secret scanning", "Enable push protection and public leak monitoring.", "https://docs.github.com/en/code-security/secret-scanning/introduction/about-secret-scanning"),
+        SecretScanningGuidance,
         new("Secrets & workload identities", "Defender for Key Vault", "Alerts on unusual secret listing and high-volume access.", Learn + "azure/defender-for-cloud/defender-for-key-vault-introduction"),
         new("Secrets & workload identities", "Azure RBAC best practices", "Least privilege for service principals on subscriptions.", Learn + "azure/role-based-access-control/best-practices"),
         new("Secrets & workload identities", "Least-privileged roles by task", "Pick the smallest Entra role for each admin task.", Learn + "entra/identity/role-based-access-control/delegate-by-task"),
@@ -387,7 +390,7 @@ web | join kind=inner auth on IP, Bin
         new("Secrets & workload identities", "Azure Backup protection", "Protect backups from agents that target recovery infrastructure.", Learn + "azure/backup/azure-backup-data-protection-best-practices"),
 
         // Response & AI visibility
-        new("Response", "Compromised & malicious app playbook", "Step-by-step investigation for abused OAuth apps / service principals.", Learn + "security/operations/incident-response-playbook-compromised-malicious-app"),
+        CompromisedAppGuidance,
         new("Response", "CSP / MSP security best practices", "GDAP and Partner Center hygiene against supply-chain abuse.", Learn + "partner-center/security/csp-security-best-practices"),
         new("Response", "Defender for Cloud Apps cloud discovery", "Inventory unmanaged apps that could hold your data.", Learn + "defender-cloud-apps/set-up-cloud-discovery"),
         new("AI agent security (new)", "Security Dashboard for AI", "Unified AI asset and risk posture across Defender, Entra and Purview.", Learn + "security/security-for-ai/security-dashboard-for-ai"),

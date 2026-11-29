@@ -1,4 +1,5 @@
 ﻿using System.Diagnostics;
+using System.ComponentModel;
 using System.Windows;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -17,6 +18,8 @@ public partial class App : Application
     public static new App Current => (App)Application.Current;
     private SplashScreenWindow? _splashScreen;
     private readonly Stopwatch _startupStopwatch = Stopwatch.StartNew();
+    private bool _shutdownStarted;
+    internal bool IsShutdownComplete { get; private set; }
 
     private static void WriteCrashLog(string source, Exception? ex)
     {
@@ -56,6 +59,7 @@ public partial class App : Application
         };
 
         _splashScreen = new SplashScreenWindow();
+        _splashScreen.Closing += OnSplashClosing;
         MainWindow = _splashScreen;
         _splashScreen.Show();
         _splashScreen.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.Render);
@@ -74,7 +78,7 @@ public partial class App : Application
                     "Startup Error",
                     MessageBoxButton.OK,
                     MessageBoxImage.Error);
-                Shutdown(-1);
+                await RequestShutdownAsync(-1);
             }
         }));
     }
@@ -106,7 +110,8 @@ public partial class App : Application
                         "https://graph.microsoft.com/User.ReadWrite.All",
                         "https://graph.microsoft.com/Policy.ReadWrite.ConditionalAccess",
                         "https://graph.microsoft.com/Policy.Read.All",
-                        "https://graph.microsoft.com/RoleManagement.Read.Directory"
+                        "https://graph.microsoft.com/RoleManagement.Read.Directory",
+                        "https://graph.microsoft.com/AuditLog.Read.All"
                     }
                 };
 
@@ -179,6 +184,8 @@ public partial class App : Application
 
             await Dispatcher.InvokeAsync(() =>
             {
+                if (_shutdownStarted)
+                    return;
                 var window = new MainWindow { DataContext = Services.GetRequiredService<MainViewModel>() };
                 MainWindow = window;
                 window.Show();
@@ -188,31 +195,70 @@ public partial class App : Application
         }
         catch
         {
-            _splashScreen?.Close();
-            _splashScreen = null;
+            // Keep the splash open until the outer handler completes cleanup.
             throw;
         }
     }
 
-    protected override void OnExit(ExitEventArgs e)
+    private void OnSplashClosing(object? sender, CancelEventArgs e)
     {
+        if (!ReferenceEquals(MainWindow, _splashScreen) || IsShutdownComplete)
+            return;
+        e.Cancel = true;
+        _ = RequestShutdownAsync();
+    }
+
+    internal async Task RequestShutdownAsync(int exitCode = 0)
+    {
+        if (_shutdownStarted)
+            return;
+        _shutdownStarted = true;
+        if (MainWindow is MainWindow window)
+        {
+            window.Title += " - Closing...";
+            window.IsEnabled = false;
+        }
+        else
+        {
+            _splashScreen?.UpdateStatus("Closing secure browser...");
+        }
+
+        await Task.Yield();
         try
         {
-            if (Services.GetService<SecureBrowserService>() is { } browser)
-            {
-                browser.StopAsync().GetAwaiter().GetResult();
-            }
+            if (Services?.GetService<SecureBrowserService>() is { } browser)
+                await browser.ShutdownAsync();
         }
         catch (Exception ex)
         {
             WriteCrashLog("SecureBrowserShutdown", ex);
+            MessageBox.Show(
+                "The secure browser could not be stopped. Its session may still be running; check Docker and %LocalAppData%\\SecKey\\crash.log.",
+                "SecKey shutdown",
+                MessageBoxButton.OK,
+                MessageBoxImage.Warning);
         }
         finally
         {
-            (Services as IDisposable)?.Dispose();
+            try
+            {
+                if (Services is IAsyncDisposable asyncDisposable)
+                    await asyncDisposable.DisposeAsync();
+                else
+                    (Services as IDisposable)?.Dispose();
+            }
+            catch (Exception ex)
+            {
+                WriteCrashLog("ServiceShutdown", ex);
+                MessageBox.Show(
+                    "Some application services could not be cleaned up. See %LocalAppData%\\SecKey\\crash.log.",
+                    "SecKey shutdown",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Warning);
+            }
+            IsShutdownComplete = true;
+            Shutdown(exitCode);
         }
-
-        base.OnExit(e);
     }
 }
 

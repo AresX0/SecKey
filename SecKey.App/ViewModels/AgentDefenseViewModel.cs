@@ -94,9 +94,7 @@ public sealed partial class AgentDefenseViewModel : ObservableObject
     // ---------- Guidance ----------
     public ObservableCollection<GuidanceLink> Guidance { get; } = [];
     [ObservableProperty] private GuidanceLink? _selectedGuidance;
-    public IReadOnlyList<EscalationTier> EscalationLadder => AgentDefenseCatalog.EscalationLadder;
-    public IReadOnlyList<string> Guardrails => AgentDefenseCatalog.Guardrails;
-    public IReadOnlyList<string> ArtexBehaviours => AgentDefenseCatalog.ArtexBehaviours;
+    public IReadOnlyList<GuidanceLink> PublicRecommendations => AgentDefenseCatalog.PublicRecommendations;
 
     private static List<string> Lines(string text) =>
         text.Split(['\r', '\n', ','], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
@@ -297,6 +295,9 @@ public sealed partial class AgentDefenseViewModel : ObservableObject
     // ---------- Guidance ----------
     [RelayCommand]
     private void OpenGuidance() => OpenLink(SelectedGuidance?.Url);
+
+    [RelayCommand]
+    private void OpenRecommendation(GuidanceLink? recommendation) => OpenLink(recommendation?.Url);
 
     private void OpenLink(string? url)
     {

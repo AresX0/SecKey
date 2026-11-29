@@ -9,6 +9,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
+using SecKey.Core.Services;
 
 namespace SecKey.App.Services;
 
@@ -16,7 +17,7 @@ public sealed record SecureBrowserSession(string Url, string Username, string Pa
 
 public sealed record SecureBrowserBookmark(string Id, string Title, string Url);
 
-public sealed class SecureBrowserService
+public sealed class SecureBrowserService : IDisposable
 {
     private const string GluetunImage = "qmcgaw/gluetun:v3.41.3";
     private const int MaximumVpnConfigurationBytes = 64 * 1024;
@@ -30,16 +31,28 @@ public sealed class SecureBrowserService
     private readonly string _resources;
     private readonly string _identity;
     private readonly string _project;
+    private readonly Func<string, IReadOnlyList<string>, CancellationToken, TimeSpan?, Task<string>> _runProcess;
+    private readonly SemaphoreSlim _sessionGate = new(1, 1);
+    private readonly CancellationTokenSource _shutdown = new();
     private string? _browserUrl;
     private string? _dockerPath;
 
-    public SecureBrowserService()
+    public SecureBrowserService() : this(
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SecKey", "SecureBrowser"),
+        ResolveResourcesDirectory(), RunProcessAsync)
     {
-        _root = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "SecKey",
-            "SecureBrowser");
-        _resources = ResolveResourcesDirectory();
+    }
+
+    internal SecureBrowserService(
+        string root,
+        string resources,
+        Func<string, IReadOnlyList<string>, CancellationToken, TimeSpan?, Task<string>> runProcess,
+        string? dockerPath = null)
+    {
+        _root = root;
+        _resources = resources;
+        _runProcess = runProcess;
+        _dockerPath = dockerPath;
         Directory.CreateDirectory(_root);
         Directory.CreateDirectory(Path.Combine(_root, "runtime"));
 
@@ -55,6 +68,7 @@ public sealed class SecureBrowserService
     }
 
     public bool HasSession => File.Exists(ComposePath);
+    public bool IsShuttingDown => _shutdown.IsCancellationRequested;
     public string DataDirectory => _root;
     public string? BrowserUrl => _browserUrl;
 
@@ -73,11 +87,11 @@ public sealed class SecureBrowserService
         {
             var docker = await ResolveDockerAsync(cancellationToken);
             lines.Add($"Docker CLI: {docker}");
-            lines.Add("Docker OS: " + await RunProcessAsync(docker, ["info", "--format", "{{.OSType}}"], cancellationToken));
-            lines.Add("Docker engine: " + await RunProcessAsync(
+            lines.Add("Docker OS: " + await _runProcess(docker, ["info", "--format", "{{.OSType}}"], cancellationToken, null));
+            lines.Add("Docker engine: " + await _runProcess(
                 docker,
                 ["version", "--format", "{{.Server.Version}}"],
-                cancellationToken));
+                cancellationToken, null));
             lines.Add("Docker daemon is responsive.");
         }
         catch (Exception ex)
@@ -131,6 +145,23 @@ public sealed class SecureBrowserService
         string transport,
         string? vpnConfigurationPath,
         CancellationToken cancellationToken = default)
+    {
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _shutdown.Token);
+        await _sessionGate.WaitAsync(linked.Token);
+        try
+        {
+            return await StartSessionAsync(transport, vpnConfigurationPath, linked.Token);
+        }
+        finally
+        {
+            _sessionGate.Release();
+        }
+    }
+
+    private async Task<SecureBrowserSession> StartSessionAsync(
+        string transport,
+        string? vpnConfigurationPath,
+        CancellationToken cancellationToken)
     {
         if (transport is not ("ordinary" or "snowflake"))
             throw new ArgumentException("Choose ordinary Tor or Snowflake.", nameof(transport));
@@ -204,15 +235,35 @@ public sealed class SecureBrowserService
 
     public async Task<string> StopAsync(CancellationToken cancellationToken = default)
     {
-        if (!HasSession)
+        await _sessionGate.WaitAsync(cancellationToken);
+        try
         {
-            _browserUrl = null;
-            return "Secure browser is already stopped.";
-        }
+            if (!HasSession)
+            {
+                _browserUrl = null;
+                return "Secure browser is already stopped.";
+            }
 
-        var docker = await ResolveDockerAsync(cancellationToken);
-        await StopWithDockerAsync(docker, cancellationToken);
-        return "Secure browser stopped. Its disposable profile and downloads were removed; bookmarks were retained.";
+            var docker = await ResolveDockerAsync(cancellationToken);
+            await StopWithDockerAsync(docker, cancellationToken);
+            return "Secure browser stopped. Its disposable profile and downloads were removed; bookmarks were retained.";
+        }
+        finally
+        {
+            _sessionGate.Release();
+        }
+    }
+
+    public async Task ShutdownAsync()
+    {
+        _shutdown.Cancel();
+        await StopAsync();
+    }
+
+    public void Dispose()
+    {
+        _shutdown.Dispose();
+        _sessionGate.Dispose();
     }
 
     public Task<string> WipeAsync(CancellationToken cancellationToken = default) => StopAsync(cancellationToken);
@@ -297,8 +348,7 @@ public sealed class SecureBrowserService
             throw new ArgumentException("Local or private destinations are not allowed.");
         }
 
-        if (IPAddress.TryParse(host, out var address)
-            && (!IsGlobalAddress(address) || address.AddressFamily == AddressFamily.InterNetworkV6 && address.IsIPv4MappedToIPv6))
+        if (IPAddress.TryParse(host, out var address) && !PublicIpAddress.IsPublic(address))
         {
             throw new ArgumentException("Local or private destinations are not allowed.");
         }
@@ -332,7 +382,7 @@ public sealed class SecureBrowserService
         if (!endpoint.Success
             || !IPAddress.TryParse(endpoint.Groups[1].Value, out var address)
             || address.AddressFamily != AddressFamily.InterNetwork
-            || !IsGlobalAddress(address)
+            || !PublicIpAddress.IsPublic(address)
             || !int.TryParse(endpoint.Groups[2].Value, out var port)
             || port is < 1 or > 65535)
         {
@@ -687,19 +737,19 @@ with socket.create_connection(('127.0.0.1', 9051), timeout=5) as control:
         TimeSpan? timeout = null)
         => ComposeAsync(docker, command, [argument1, argument2, argument3, argument4], cancellationToken, timeout);
 
-    private static async Task EnsureSupportedDockerAsync(string docker, CancellationToken cancellationToken)
+    private async Task EnsureSupportedDockerAsync(string docker, CancellationToken cancellationToken)
     {
-        var operatingSystem = await RunProcessAsync(
+        var operatingSystem = await _runProcess(
             docker,
             ["info", "--format", "{{.OSType}}"],
-            cancellationToken);
+            cancellationToken, null);
         if (!operatingSystem.Equals("linux", StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("Switch Docker Desktop to Linux containers before using the secure browser.");
 
-        var versionText = await RunProcessAsync(
+        var versionText = await _runProcess(
             docker,
             ["version", "--format", "{{.Server.Version}}"],
-            cancellationToken);
+            cancellationToken, null);
         if (!Version.TryParse(versionText.Split('-', 2)[0], out var version) || version.Major < 28)
             throw new InvalidOperationException("Docker Engine 28 or later is required.");
     }
@@ -708,7 +758,7 @@ with socket.create_connection(('127.0.0.1', 9051), timeout=5) as control:
     {
         if (!string.IsNullOrWhiteSpace(_dockerPath))
         {
-            await RunProcessAsync(_dockerPath, ["version", "--format", "{{.Client.Version}}"], cancellationToken);
+            await _runProcess(_dockerPath, ["version", "--format", "{{.Client.Version}}"], cancellationToken, null);
             return _dockerPath;
         }
 
@@ -726,7 +776,7 @@ with socket.create_connection(('127.0.0.1', 9051), timeout=5) as control:
         {
             try
             {
-                await RunProcessAsync(candidate, ["version", "--format", "{{.Client.Version}}"], cancellationToken);
+                await _runProcess(candidate, ["version", "--format", "{{.Client.Version}}"], cancellationToken, null);
                 _dockerPath = candidate;
                 return candidate;
             }
@@ -751,14 +801,14 @@ with socket.create_connection(('127.0.0.1', 9051), timeout=5) as control:
         return null;
     }
 
-    private static async Task<string> RunDockerAsync(
+    private Task<string> RunDockerAsync(
         string docker,
         IReadOnlyList<string> arguments,
         CancellationToken cancellationToken,
         TimeSpan? timeout = null)
-        => await RunProcessAsync(docker, arguments, cancellationToken, timeout);
+        => _runProcess(docker, arguments, cancellationToken, timeout);
 
-    private static async Task<string> RunProcessAsync(
+    internal static async Task<string> RunProcessAsync(
         string executable,
         IReadOnlyList<string> arguments,
         CancellationToken cancellationToken,
@@ -801,57 +851,31 @@ with socket.create_connection(('127.0.0.1', 9051), timeout=5) as control:
             }
             return output;
         }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException ex)
         {
             try
             {
-                process.Kill(entireProcessTree: true);
+                if (!process.HasExited)
+                {
+                    process.Kill(entireProcessTree: true);
+                    await process.WaitForExitAsync(CancellationToken.None);
+                }
             }
-            catch
+            catch (InvalidOperationException) when (process.HasExited)
             {
             }
-            throw new TimeoutException($"{Path.GetFileName(executable)} timed out.");
+            catch (Exception stopException) when (stopException is InvalidOperationException or System.ComponentModel.Win32Exception)
+            {
+                throw new AggregateException($"Could not stop {Path.GetFileName(executable)} after cancellation.", ex, stopException);
+            }
+            if (cancellationToken.IsCancellationRequested)
+                throw;
+            throw new TimeoutException($"{Path.GetFileName(executable)} timed out.", ex);
         }
         catch (System.ComponentModel.Win32Exception ex)
         {
             throw new InvalidOperationException($"{Path.GetFileName(executable)} could not be started: {ex.Message}", ex);
         }
-    }
-
-    private static bool IsGlobalAddress(IPAddress address)
-    {
-        if (IPAddress.IsLoopback(address)
-            || IPAddress.Any.Equals(address)
-            || IPAddress.None.Equals(address)
-            || IPAddress.Broadcast.Equals(address)
-            || address.IsIPv4MappedToIPv6
-            || address.IsIPv6LinkLocal
-            || address.IsIPv6SiteLocal
-            || address.IsIPv6Multicast)
-        {
-            return false;
-        }
-
-        var bytes = address.GetAddressBytes();
-        if (address.AddressFamily == AddressFamily.InterNetwork)
-        {
-            return bytes[0] switch
-            {
-                0 or 10 or 127 => false,
-                100 when bytes[1] is >= 64 and <= 127 => false,
-                169 when bytes[1] == 254 => false,
-                172 when bytes[1] is >= 16 and <= 31 => false,
-                192 when bytes[1] is 0 or 168 => false,
-                198 when bytes[1] is 18 or 19 => false,
-                >= 224 => false,
-                _ => true
-            };
-        }
-
-        var ipv6 = address.AddressFamily == AddressFamily.InterNetworkV6;
-        return ipv6
-            && (bytes[0] & 0xFE) != 0xFC
-            && !(bytes[0] == 0x20 && bytes[1] == 0x01 && bytes[2] == 0x0D && bytes[3] == 0xB8);
     }
 
     private List<SecureBrowserBookmark> LoadBookmarksInternal()

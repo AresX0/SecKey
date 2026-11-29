@@ -12,11 +12,15 @@ The **AI Agent Defense (ARTEX)** page (sidebar → *Security & Analysis*) adds d
 | **Hunting & IOCs** | 15 KQL hunts across Sentinel and Defender XDR: password spray, agent user agents in Graph activity, credential-added-then-role, SPN 7000215/7000222-then-success, Key Vault bulk reads, multi-service fan-out, adaptive ARM retries, ARTEX host artifacts and payloads, over-privileged OAuth apps, and enumerate→probe→authenticate. Also includes historical ARTEX IOCs for investigation only. |
 | **Containment Playbook** | Generates a Microsoft Graph PowerShell script that runs as a **dry run unless `-Execute` is passed**. It preserves evidence first (SP, app, roles, grants, owners, FICs, sign-ins, audits), then disables the SP, removes secrets, certificates and federated credentials, revokes user sessions, and creates **report-only** Conditional Access IP blocks for users and workload identities. Inputs are strictly validated: GUIDs, UPNs, and up to 50 public IPs. |
 | **Identity & Privileged Access** | Read-only posture checks: CA MFA for all users, phishing-resistant admin strength, legacy authentication, risk policies, workload-identity CA, compliant devices for admins, security defaults, user consent and app registration, Global Admin count, SPs in privileged roles, app secrets (lifetime, expired, **added in the last 14 days**), **third-party and tenant apps holding high-impact Graph permissions**, app management policy, password protection, Intune compliance, and LAPS/ASR/EDR/baselines/App Control/EPM. Manual items cover diagnostic settings, attack disruption, repo secret scanning, Defender for Cloud plans, and pre-approved containment. |
-| **Microsoft Guidance & ARTEX** | More than 80 verified Microsoft Learn / Microsoft Security Blog / GitHub Docs links (securing privileged access, Entra ID, Intune, AI agent security, secrets and workload identities, response), plus the ARTEX behaviors, escalation ladder, and guardrails. Only HTTPS links on `learn.microsoft.com`, `www.microsoft.com` or `docs.github.com` can be opened. |
+| **Guidance** | Public Microsoft Learn, Microsoft Security Blog and GitHub Docs resources covering privileged access, identity, Intune, AI security, secrets and response. The right panel highlights recommendations with links to their public sources. Only HTTPS links on `learn.microsoft.com`, `www.microsoft.com` or `docs.github.com` can be opened. |
 
 ## Permissions
 
-Sign-in now requests two additional **read-only** delegated scopes: `Policy.Read.All` and `RoleManagement.Read.Directory`. Global Reader or Security Reader is enough to run the posture check. Controls the account cannot read are marked *NotEvaluated* and do not stop the run. The generated containment script requests its own write scopes only when an administrator runs it.
+The posture checks use the delegated read scopes `Policy.Read.All`, `RoleManagement.Read.Directory` and `AuditLog.Read.All`, in addition to the application's other sign-in permissions. The signed-in account also needs appropriate directory roles; for example, reading audit logs supports the Security Reader or Reports Reader role. Controls the account cannot read are marked *NotEvaluated* and do not stop the run. App-only sign-in requires the corresponding application permissions.
+
+The credential-addition check compares credential identifiers in available Entra audit events, not credential validity start dates. Ambiguous events are flagged for manual review and the scan stops after 20,000 events. Audit retention can be shorter than 14 days (for example, seven days with Entra ID Free), so no result establishes complete 14-day coverage. See [Microsoft Entra data retention](https://learn.microsoft.com/en-us/entra/identity/monitoring-health/reference-reports-data-retention).
+
+The generated containment script requests its own scopes when an administrator runs it; user evidence additionally requires `UserAuthenticationMethod.Read.All`. It follows Graph evidence pages only on the Microsoft Graph HTTPS host and stops before containment if evidence collection fails. Even empty evidence collections are saved. Review the script and permissions before execution; the default dry run makes no containment changes.
 
 ## Threat intelligence incorporated
 
@@ -25,7 +29,6 @@ Sign-in now requests two additional **read-only** delegated scopes: `Policy.Read
 - Microsoft Security Blog: *Storm-0940 uses ARTEX… ConnectWise supply-chain compromise* (2026-10-21)
 - S-RM: *Artex in the wild: lessons from responding to agentic AI attacks*
 - ZeroThreat: *ARTEX attacks: how they work and how to defend against them*
-- Agent Traffic Disruption reference screenshots (escalation tiers 0–6, guardrails)
 
 Key automation driven by these sources:
 - IP blocks alone fail (ARTEX rotated to 50+ IPs within 10 minutes), so detections are behavioral.
