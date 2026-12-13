@@ -36,60 +36,136 @@ public sealed record TimelineEntry(DateTime Timestamp, string Source, string Mes
 
 public sealed class NativeSecurityPortService
 {
+    private const int VaultFormatVersion = 1;
+    private static readonly byte[] VaultAssociatedData = Encoding.UTF8.GetBytes("SecKey.NativePort.Vault.v1");
     private readonly string _dataRoot;
     private readonly string _vaultPath;
 
-    public NativeSecurityPortService()
+    public NativeSecurityPortService(string? dataRoot = null)
     {
-        _dataRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SecKey", "NativePort");
+        _dataRoot = dataRoot ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SecKey", "NativePort");
         Directory.CreateDirectory(_dataRoot);
         _vaultPath = Path.Combine(_dataRoot, "security-vault.json");
     }
 
-    public List<VaultSecretItem> LoadVault()
+    public bool VaultFileExists => File.Exists(_vaultPath);
+
+    public List<VaultSecretItem> LoadVault(byte[] key)
     {
         if (!File.Exists(_vaultPath))
         {
             return [];
         }
+        ArgumentNullException.ThrowIfNull(key);
+        if (key.Length != 32)
+            throw new ArgumentException("The vault encryption key must be 256 bits.", nameof(key));
 
+        using var document = JsonDocument.Parse(File.ReadAllText(_vaultPath));
+        if (document.RootElement.ValueKind == JsonValueKind.Array)
+        {
+            var legacyItems = JsonSerializer.Deserialize<List<VaultSecretItem>>(document.RootElement.GetRawText()) ?? [];
+            SaveVault(legacyItems, key);
+            return legacyItems;
+        }
+
+        var envelope = JsonSerializer.Deserialize<VaultEnvelope>(document.RootElement.GetRawText())
+            ?? throw new InvalidDataException("The vault encryption envelope is empty.");
+        if (envelope.Version != VaultFormatVersion)
+            throw new InvalidDataException($"Unsupported vault format version: {envelope.Version}.");
+
+        var nonce = Convert.FromBase64String(envelope.Nonce);
+        var ciphertext = Convert.FromBase64String(envelope.Ciphertext);
+        var tag = Convert.FromBase64String(envelope.Tag);
+        if (nonce.Length != 12 || tag.Length != 16)
+            throw new InvalidDataException("The vault encryption envelope has invalid cryptographic fields.");
+
+        var plaintext = new byte[ciphertext.Length];
         try
         {
-            var json = File.ReadAllText(_vaultPath);
-            var items = JsonSerializer.Deserialize<List<VaultSecretItem>>(json);
-            return items ?? [];
+            using var aes = new AesGcm(key, tag.Length);
+            aes.Decrypt(nonce, ciphertext, tag, plaintext, VaultAssociatedData);
+            return JsonSerializer.Deserialize<List<VaultSecretItem>>(plaintext) ?? [];
         }
-        catch
+        finally
         {
-            return [];
+            CryptographicOperations.ZeroMemory(plaintext);
         }
     }
 
-    public void SaveVault(List<VaultSecretItem> items)
+    public void SaveVault(List<VaultSecretItem> items, byte[] key)
     {
-        var json = JsonSerializer.Serialize(items, new JsonSerializerOptions { WriteIndented = true });
-        File.WriteAllText(_vaultPath, json);
+        ArgumentNullException.ThrowIfNull(key);
+        if (key.Length != 32)
+            throw new ArgumentException("The vault encryption key must be 256 bits.", nameof(key));
+
+        var plaintext = JsonSerializer.SerializeToUtf8Bytes(items, new JsonSerializerOptions { WriteIndented = true });
+        var nonce = RandomNumberGenerator.GetBytes(12);
+        var ciphertext = new byte[plaintext.Length];
+        var tag = new byte[16];
+        try
+        {
+            using var aes = new AesGcm(key, tag.Length);
+            aes.Encrypt(nonce, plaintext, ciphertext, tag, VaultAssociatedData);
+            var envelope = new VaultEnvelope(
+                VaultFormatVersion,
+                Convert.ToBase64String(nonce),
+                Convert.ToBase64String(ciphertext),
+                Convert.ToBase64String(tag));
+            var json = JsonSerializer.Serialize(envelope, new JsonSerializerOptions { WriteIndented = true });
+            var temporaryPath = _vaultPath + ".tmp";
+            try
+            {
+                File.WriteAllText(temporaryPath, json);
+                File.Move(temporaryPath, _vaultPath, true);
+            }
+            finally
+            {
+                if (File.Exists(temporaryPath))
+                    File.Delete(temporaryPath);
+            }
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(plaintext);
+            CryptographicOperations.ZeroMemory(ciphertext);
+        }
     }
 
     public VaultSecretItem ProtectSecret(string id, string name, string username, string secret, string notes)
     {
         var secretBytes = Encoding.UTF8.GetBytes(secret);
-        var cipher = ProtectedData.Protect(secretBytes, null, DataProtectionScope.CurrentUser);
-        return new VaultSecretItem(
-            string.IsNullOrWhiteSpace(id) ? Guid.NewGuid().ToString("N") : id,
-            name,
-            username,
-            Convert.ToBase64String(cipher),
-            notes,
-            DateTime.UtcNow);
+        try
+        {
+            var cipher = ProtectedData.Protect(secretBytes, null, DataProtectionScope.CurrentUser);
+            return new VaultSecretItem(
+                string.IsNullOrWhiteSpace(id) ? Guid.NewGuid().ToString("N") : id,
+                name,
+                username,
+                Convert.ToBase64String(cipher),
+                notes,
+                DateTime.UtcNow);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(secretBytes);
+        }
     }
 
     public VaultSecretPlain UnprotectSecret(VaultSecretItem item)
     {
         var cipher = Convert.FromBase64String(item.SecretCipher);
         var plain = ProtectedData.Unprotect(cipher, null, DataProtectionScope.CurrentUser);
-        return new VaultSecretPlain(item.Id, item.Name, item.Username, Encoding.UTF8.GetString(plain), item.Notes, item.UpdatedAtUtc);
+        try
+        {
+            return new VaultSecretPlain(item.Id, item.Name, item.Username, Encoding.UTF8.GetString(plain), item.Notes, item.UpdatedAtUtc);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(plain);
+        }
     }
+
+    private sealed record VaultEnvelope(int Version, string Nonce, string Ciphertext, string Tag);
 
     public List<YaraLiteRule> ParseYaraLiteRules(string input)
     {

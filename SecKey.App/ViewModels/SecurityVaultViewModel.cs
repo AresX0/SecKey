@@ -1,7 +1,5 @@
 using System.Collections.ObjectModel;
 using System.IO;
-using System.Security.Cryptography;
-using System.Text;
 using SecKey.App.Services;
 
 namespace SecKey.App.ViewModels;
@@ -11,6 +9,7 @@ public sealed class SecurityVaultViewModel : BindableBase
     private readonly NativeSecurityPortService _service = new();
     private readonly List<VaultSecretItem> _encryptedItems = [];
     private readonly string _masterHashPath;
+    private byte[]? _vaultKey;
 
     private string _name = string.Empty;
     private string _username = string.Empty;
@@ -76,28 +75,31 @@ public sealed class SecurityVaultViewModel : BindableBase
 
         try
         {
-            _encryptedItems.Clear();
-            _encryptedItems.AddRange(_service.LoadVault());
-
-            Items.Clear();
-            foreach (var encrypted in _encryptedItems.OrderByDescending(x => x.UpdatedAtUtc))
-            {
-                try
-                {
-                    var plain = _service.UnprotectSecret(encrypted);
-                    Items.Add(plain);
-                }
-                catch
-                {
-                    // Skip items that cannot be decrypted for this user context.
-                }
-            }
-
+            PopulateVaultItems(_service.LoadVault(GetVaultKey()));
             StatusMessage = $"Loaded {Items.Count} vault entries.";
         }
         catch (Exception ex)
         {
+            LockVault();
             StatusMessage = $"Vault load failed: {ex.Message}";
+        }
+    }
+
+    private void PopulateVaultItems(List<VaultSecretItem> encryptedItems)
+    {
+        _encryptedItems.Clear();
+        _encryptedItems.AddRange(encryptedItems);
+        Items.Clear();
+        foreach (var encrypted in _encryptedItems.OrderByDescending(x => x.UpdatedAtUtc))
+        {
+            try
+            {
+                Items.Add(_service.UnprotectSecret(encrypted));
+            }
+            catch
+            {
+                // Skip items that cannot be decrypted for this user context.
+            }
         }
     }
 
@@ -130,7 +132,7 @@ public sealed class SecurityVaultViewModel : BindableBase
                 _encryptedItems.Add(protectedItem);
             }
 
-            _service.SaveVault(_encryptedItems);
+            _service.SaveVault(_encryptedItems, GetVaultKey());
             LoadVault();
             StatusMessage = "Vault entry saved.";
         }
@@ -160,7 +162,7 @@ public sealed class SecurityVaultViewModel : BindableBase
         }
 
         _encryptedItems.RemoveAt(idx);
-        _service.SaveVault(_encryptedItems);
+        _service.SaveVault(_encryptedItems, GetVaultKey());
         LoadVault();
         ClearEditor();
         StatusMessage = "Vault entry removed.";
@@ -204,34 +206,63 @@ public sealed class SecurityVaultViewModel : BindableBase
             return;
         }
 
-        Directory.CreateDirectory(Path.GetDirectoryName(_masterHashPath)!);
-        var hash = ComputeHash(MasterPasswordInput);
-
-        if (File.Exists(_masterHashPath))
+        byte[]? key = null;
+        try
         {
-            var existing = File.ReadAllText(_masterHashPath).Trim();
-            if (!string.Equals(existing, hash, StringComparison.Ordinal))
+            Directory.CreateDirectory(Path.GetDirectoryName(_masterHashPath)!);
+            if (File.Exists(_masterHashPath))
             {
-                StatusMessage = "Invalid master password.";
+                var existing = File.ReadAllText(_masterHashPath).Trim();
+                if (!VaultPasswordVerifier.TryVerifyAndDeriveKey(existing, MasterPasswordInput, out key, out var upgradedHash))
+                {
+                    StatusMessage = "Invalid master password.";
+                    return;
+                }
+
+                if (upgradedHash is not null)
+                    File.WriteAllText(_masterHashPath, upgradedHash);
+            }
+            else if (_service.VaultFileExists)
+            {
+                StatusMessage = "The vault password verifier is missing. Restore it from backup before continuing.";
                 return;
             }
-        }
-        else
-        {
-            File.WriteAllText(_masterHashPath, hash);
-        }
+            else
+            {
+                var verifier = VaultPasswordVerifier.Create(MasterPasswordInput, out key);
+                File.WriteAllText(_masterHashPath, verifier);
+            }
 
-        IsUnlocked = true;
-        MasterPasswordInput = string.Empty;
-        LoadVault();
-        ((RelayCommand)RefreshCommand).RaiseCanExecuteChanged();
-        ((RelayCommand)LockVaultCommand).RaiseCanExecuteChanged();
-        StatusMessage = "Vault unlocked.";
+            var vaultItems = _service.LoadVault(key
+                ?? throw new InvalidOperationException("Vault password verification did not produce an encryption key."));
+            _vaultKey = key;
+            key = null;
+            IsUnlocked = true;
+            MasterPasswordInput = string.Empty;
+            PopulateVaultItems(vaultItems);
+            ((RelayCommand)RefreshCommand).RaiseCanExecuteChanged();
+            ((RelayCommand)LockVaultCommand).RaiseCanExecuteChanged();
+            StatusMessage = $"Vault unlocked. Loaded {Items.Count} entries.";
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"Vault unlock failed: {ex.Message}";
+        }
+        finally
+        {
+            if (key is not null)
+                System.Security.Cryptography.CryptographicOperations.ZeroMemory(key);
+        }
     }
 
     private void LockVault()
     {
         IsUnlocked = false;
+        if (_vaultKey is not null)
+        {
+            System.Security.Cryptography.CryptographicOperations.ZeroMemory(_vaultKey);
+            _vaultKey = null;
+        }
         Items.Clear();
         _encryptedItems.Clear();
         ClearEditor();
@@ -240,9 +271,7 @@ public sealed class SecurityVaultViewModel : BindableBase
         StatusMessage = "Vault locked.";
     }
 
-    private static string ComputeHash(string input)
-    {
-        var bytes = SHA256.HashData(Encoding.UTF8.GetBytes(input));
-        return Convert.ToHexString(bytes);
-    }
+    private byte[] GetVaultKey() =>
+        _vaultKey ?? throw new InvalidOperationException("The vault encryption key is unavailable while the vault is locked.");
+
 }

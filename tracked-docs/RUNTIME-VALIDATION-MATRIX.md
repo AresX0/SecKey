@@ -37,6 +37,9 @@ Validation matrix for security/intune modules and core app runtime checks.
 ## Remaining manual validation
 - Interactive click-through in an active desktop session for each module page.
 - Manual execution of one representative action per module to confirm behavior in tenant-integrated runtime.
+- Validate the BitLocker RSA handoff, retry behavior, and cleanup on a managed test device before broad deployment.
+- Create a signed Release build using a valid Code Signing certificate in `CurrentUser\My` or `LocalMachine\My`; ensure `signtool.exe` is on PATH and set `SECKEY_SIGNING_CERT_THUMBPRINT`.
+- Confirm the signed EXE and MSI both validate with the same issuer/subject identity used by the in-app updater, then test one update from a previously signed installation.
 
 ## Sign-off checklist (manual)
 1. Launch app and authenticate.

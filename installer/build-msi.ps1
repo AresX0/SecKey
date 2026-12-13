@@ -1,7 +1,10 @@
 param(
     [string]$Configuration = "Release",
     [string]$Runtime = "win-x64",
-    [string]$ProductVersion = ""
+    [string]$ProductVersion = "",
+    [string]$SigningCertificateThumbprint = $env:SECKEY_SIGNING_CERT_THUMBPRINT,
+    [string]$TimestampServer = "http://timestamp.digicert.com",
+    [string]$SignToolPath = $env:SECKEY_SIGNTOOL_PATH
 )
 
 $ErrorActionPreference = 'Stop'
@@ -103,6 +106,67 @@ function Resolve-HeadCommitTimeUtc {
     return (Get-Date).ToUniversalTime().AddYears(-1)
 }
 
+function Resolve-SignTool {
+    if (-not [string]::IsNullOrWhiteSpace($SignToolPath)) {
+        if (-not (Test-Path -LiteralPath $SignToolPath -PathType Leaf)) {
+            throw "signtool.exe was not found at $SignToolPath."
+        }
+        $candidate = (Resolve-Path -LiteralPath $SignToolPath).Path
+    } else {
+        $command = Get-Command signtool.exe -ErrorAction SilentlyContinue
+        $candidate = if ($command) { $command.Source } else {
+            @(
+                (Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'),
+                (Join-Path $env:LOCALAPPDATA 'SecKeyTools\sdk-buildtools')
+            ) | Where-Object { $_ -and (Test-Path -LiteralPath $_) } |
+                ForEach-Object { Get-ChildItem -LiteralPath $_ -Recurse -Filter signtool.exe -ErrorAction SilentlyContinue } |
+                Where-Object { $_.FullName -match '\\x64\\' } |
+                Sort-Object FullName -Descending |
+                Select-Object -First 1 -ExpandProperty FullName
+        }
+    }
+
+    if ([string]::IsNullOrWhiteSpace($candidate)) {
+        throw "signtool.exe was not found. Install the Windows SDK signing tools or set SECKEY_SIGNTOOL_PATH."
+    }
+
+    $toolSignature = Get-AuthenticodeSignature -FilePath $candidate
+    if ($toolSignature.Status -ne 'Valid' -or $toolSignature.SignerCertificate.Subject -notlike '*O=Microsoft Corporation*') {
+        throw "signtool.exe at $candidate is not validly signed by Microsoft."
+    }
+
+    return $candidate
+}
+
+function Sign-AndVerifyArtifact {
+    param([Parameter(Mandatory = $true)][string]$Path)
+
+    $thumbprint = $SigningCertificateThumbprint -replace '\s', ''
+    $certificate = @(
+        Get-ChildItem Cert:\CurrentUser\My, Cert:\LocalMachine\My |
+            Where-Object { $_.Thumbprint -eq $thumbprint -and $_.HasPrivateKey -and $_.NotAfter -gt (Get-Date) }
+    ) | Select-Object -First 1
+    if (-not $certificate) {
+        throw "A valid code-signing certificate with private key and thumbprint $thumbprint was not found in the Windows certificate stores."
+    }
+
+    $codeSigningEku = $certificate.EnhancedKeyUsageList | Where-Object { $_.ObjectId.Value -eq '1.3.6.1.5.5.7.3.3' }
+    if (-not $codeSigningEku) {
+        throw "Certificate $thumbprint does not have the Code Signing EKU."
+    }
+
+    $signTool = Resolve-SignTool
+    & $signTool sign /fd SHA256 /tr $TimestampServer /td SHA256 /sha1 $thumbprint /v $Path
+    if ($LASTEXITCODE -ne 0) {
+        throw "signtool failed to sign $Path with exit code $LASTEXITCODE."
+    }
+
+    $signature = Get-AuthenticodeSignature -FilePath $Path
+    if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Thumbprint -ne $thumbprint) {
+        throw "Authenticode verification failed for $Path."
+    }
+}
+
 $currentConfiguredVersion = Get-ConfiguredVersion
 if (-not [string]::IsNullOrWhiteSpace($ProductVersion)) {
     $resolvedProductVersion = Resolve-ProductVersion -Requested $ProductVersion
@@ -121,6 +185,9 @@ New-Item -ItemType Directory -Path $outDir -Force | Out-Null
 
 Write-Host "Publishing SecKey.App..." -ForegroundColor Cyan
 dotnet publish (Join-Path $repoRoot "SecKey.App\SecKey.App.csproj") -c $Configuration -r $Runtime --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o $publishDir
+if (-not [string]::IsNullOrWhiteSpace($SigningCertificateThumbprint)) {
+    Sign-AndVerifyArtifact -Path (Join-Path $publishDir "SecKey.App.exe")
+}
 
 # Stage deployment content into publish output so MSI installs required manifests/assets.
 $contentFolders = @("JSON", "IntuneApps", "RemediationScripts")
@@ -192,6 +259,10 @@ wix build $wixFile -d PublishDir=$publishDir -d ProductVersion=$resolvedProductV
 
 if (-not (Test-Path $msiOut)) {
     throw "MSI file was not produced: $msiOut"
+}
+
+if (-not [string]::IsNullOrWhiteSpace($SigningCertificateThumbprint)) {
+    Sign-AndVerifyArtifact -Path $msiOut
 }
 
 $msi = Get-Item $msiOut

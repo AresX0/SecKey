@@ -6,6 +6,7 @@ using System.Linq;
 using System.Management;
 using System.Security.AccessControl;
 using System.Security.Principal;
+using System.Runtime.Versioning;
 using System.Threading.Tasks;
 
 namespace SecKey.Core.Services
@@ -41,8 +42,16 @@ namespace SecKey.Core.Services
         public AuditSeverity Severity { get; set; }
         public AuditStatus Status { get; set; }
         public string Details { get; set; } = string.Empty;
-        public string? FixAction { get; set; }
+        public AuditFixAction FixAction { get; set; }
         public bool CanAutoFix { get; set; }
+    }
+
+    public enum AuditFixAction
+    {
+        None,
+        EnableFirewallAllProfiles,
+        EnableUac,
+        EnableDefenderRealtime
     }
 
     public enum AuditSeverity
@@ -183,7 +192,7 @@ namespace SecKey.Core.Services
                             Severity = isEnabled ? AuditSeverity.Info : AuditSeverity.Critical,
                             Status = isEnabled ? AuditStatus.Pass : AuditStatus.Fail,
                             CanAutoFix = !isEnabled,
-                            FixAction = "netsh advfirewall set allprofiles state on"
+                            FixAction = AuditFixAction.EnableFirewallAllProfiles
                         });
                     }
                 }
@@ -415,7 +424,7 @@ namespace SecKey.Core.Services
                             Severity = uacEnabled ? AuditSeverity.Info : AuditSeverity.Critical,
                             Status = uacEnabled ? AuditStatus.Pass : AuditStatus.Fail,
                             CanAutoFix = !uacEnabled,
-                            FixAction = "reg add \"HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System\" /v EnableLUA /t REG_DWORD /d 1 /f"
+                            FixAction = AuditFixAction.EnableUac
                         });
                     }
                 }
@@ -648,7 +657,7 @@ namespace SecKey.Core.Services
                             Severity = realtimeEnabled ? AuditSeverity.Info : AuditSeverity.Critical,
                             Status = realtimeEnabled ? AuditStatus.Pass : AuditStatus.Fail,
                             CanAutoFix = !realtimeEnabled,
-                            FixAction = "powershell -Command \"Set-MpPreference -DisableRealtimeMonitoring $false\""
+                            FixAction = AuditFixAction.EnableDefenderRealtime
                         });
 
                         items.Add(new AuditItem
@@ -659,7 +668,7 @@ namespace SecKey.Core.Services
                             Severity = antivirusEnabled ? AuditSeverity.Info : AuditSeverity.Critical,
                             Status = antivirusEnabled ? AuditStatus.Pass : AuditStatus.Fail,
                             CanAutoFix = !antivirusEnabled,
-                            FixAction = "powershell -Command \"Set-MpPreference -DisableRealtimeMonitoring $false\""
+                            FixAction = AuditFixAction.EnableDefenderRealtime
                         });
 
                         items.Add(new AuditItem
@@ -670,7 +679,7 @@ namespace SecKey.Core.Services
                             Severity = antispywareEnabled ? AuditSeverity.Info : AuditSeverity.Critical,
                             Status = antispywareEnabled ? AuditStatus.Pass : AuditStatus.Fail,
                             CanAutoFix = !antispywareEnabled,
-                            FixAction = "powershell -Command \"Set-MpPreference -DisableRealtimeMonitoring $false\""
+                            FixAction = AuditFixAction.EnableDefenderRealtime
                         });
 
                         // Get signature information
@@ -1279,12 +1288,14 @@ namespace SecKey.Core.Services
                 {
                     var startInfo = new ProcessStartInfo
                     {
-                        FileName = "net",
-                        Arguments = $"user \"{username}\" /active:no",
+                        FileName = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "net.exe"),
                         UseShellExecute = true,
                         Verb = "runas",
                         CreateNoWindow = true
                     };
+                    startInfo.ArgumentList.Add("user");
+                    startInfo.ArgumentList.Add(username);
+                    startInfo.ArgumentList.Add("/active:no");
 
                     using var process = Process.Start(startInfo);
                     process?.WaitForExit();
@@ -1309,12 +1320,14 @@ namespace SecKey.Core.Services
                 {
                     var startInfo = new ProcessStartInfo
                     {
-                        FileName = "net",
-                        Arguments = $"user \"{username}\" /delete",
+                        FileName = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "net.exe"),
                         UseShellExecute = true,
                         Verb = "runas",
                         CreateNoWindow = true
                     };
+                    startInfo.ArgumentList.Add("user");
+                    startInfo.ArgumentList.Add(username);
+                    startInfo.ArgumentList.Add("/delete");
 
                     using var process = Process.Start(startInfo);
                     process?.WaitForExit();
@@ -1328,6 +1341,7 @@ namespace SecKey.Core.Services
             }
         }
 
+        [SupportedOSPlatform("windows")]
         public async Task<bool> ResetUserPassword(string username, string newPassword)
         {
             if (string.IsNullOrWhiteSpace(username) || string.IsNullOrWhiteSpace(newPassword))
@@ -1335,22 +1349,7 @@ namespace SecKey.Core.Services
 
             try
             {
-                await Task.Run(() =>
-                {
-                    var startInfo = new ProcessStartInfo
-                    {
-                        FileName = "net",
-                        Arguments = $"user \"{username}\" \"{newPassword}\"",
-                        UseShellExecute = true,
-                        Verb = "runas",
-                        CreateNoWindow = true
-                    };
-
-                    using var process = Process.Start(startInfo);
-                    process?.WaitForExit();
-                });
-
-                return true;
+                return await Task.Run(() => ElevatedPasswordResetHelper.Reset(username, newPassword));
             }
             catch
             {
@@ -1388,7 +1387,7 @@ namespace SecKey.Core.Services
 
         public async Task<bool> FixIssue(AuditItem item)
         {
-            if (!item.CanAutoFix || string.IsNullOrEmpty(item.FixAction))
+            if (!item.CanAutoFix || item.FixAction == AuditFixAction.None)
                 return false;
 
             try
@@ -1397,15 +1396,35 @@ namespace SecKey.Core.Services
                 {
                     var startInfo = new ProcessStartInfo
                     {
-                        FileName = "cmd.exe",
-                        Arguments = $"/c {item.FixAction}",
                         UseShellExecute = true,
                         Verb = "runas", // Request admin
                         CreateNoWindow = true
                     };
 
-                    using var process = Process.Start(startInfo);
-                    process?.WaitForExit();
+                    switch (item.FixAction)
+                    {
+                        case AuditFixAction.EnableFirewallAllProfiles:
+                            startInfo.FileName = "netsh.exe";
+                            AddArguments(startInfo, "advfirewall", "set", "allprofiles", "state", "on");
+                            break;
+                        case AuditFixAction.EnableUac:
+                            startInfo.FileName = "reg.exe";
+                            AddArguments(startInfo, "add", @"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System",
+                                "/v", "EnableLUA", "/t", "REG_DWORD", "/d", "1", "/f");
+                            break;
+                        case AuditFixAction.EnableDefenderRealtime:
+                            startInfo.FileName = "powershell.exe";
+                            AddArguments(startInfo, "-NoProfile", "-NonInteractive", "-Command",
+                                "Set-MpPreference -DisableRealtimeMonitoring $false");
+                            break;
+                        default:
+                            throw new ArgumentOutOfRangeException(nameof(item.FixAction));
+                    }
+
+                    using var process = Process.Start(startInfo) ?? throw new InvalidOperationException("Failed to start the approved remediation command.");
+                    process.WaitForExit();
+                    if (process.ExitCode != 0)
+                        throw new InvalidOperationException($"Approved remediation command exited with code {process.ExitCode}.");
                 });
 
                 return true;
@@ -1414,6 +1433,12 @@ namespace SecKey.Core.Services
             {
                 return false;
             }
+        }
+
+        private static void AddArguments(ProcessStartInfo startInfo, params string[] arguments)
+        {
+            foreach (var argument in arguments)
+                startInfo.ArgumentList.Add(argument);
         }
 
         private AuditSeverity DeterminePermissionSeverity(FileSystemAccessRule rule)

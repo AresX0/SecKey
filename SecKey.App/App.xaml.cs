@@ -40,6 +40,12 @@ public partial class App : Application
     {
         base.OnStartup(e);
 
+        if (ElevatedPasswordResetHelper.TryHandleHelperCommand(e.Args, out var helperExitCode))
+        {
+            Shutdown(helperExitCode);
+            return;
+        }
+
         AppDomain.CurrentDomain.UnhandledException += (s, a) =>
             WriteCrashLog("AppDomain.UnhandledException", a.ExceptionObject as Exception);
         DispatcherUnhandledException += (s, a) =>

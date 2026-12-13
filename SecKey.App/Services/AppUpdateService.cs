@@ -119,8 +119,8 @@ public sealed class AppUpdateService
         var ext = Path.GetExtension(downloadPath).ToLowerInvariant();
         if (ext is ".msi" or ".exe")
         {
-            var signer = await GetTrustedSignerSubjectAsync(downloadPath, ct);
-            var expectedSigner = await GetExpectedSignerSubjectAsync(ct);
+            var signer = await GetTrustedSignerIdentityAsync(downloadPath, ct);
+            var expectedSigner = await GetExpectedSignerIdentityAsync(ct);
             if (string.IsNullOrWhiteSpace(signer)
                 || string.IsNullOrWhiteSpace(expectedSigner)
                 || !string.Equals(signer, expectedSigner, StringComparison.OrdinalIgnoreCase))
@@ -291,26 +291,35 @@ public sealed class AppUpdateService
         return Convert.ToHexString(hash).ToLowerInvariant();
     }
 
-    private static async Task<string?> GetExpectedSignerSubjectAsync(CancellationToken ct)
+    private static async Task<string?> GetExpectedSignerIdentityAsync(CancellationToken ct)
     {
-        var configuredPublisher = Environment.GetEnvironmentVariable("SECKEY_UPDATE_PUBLISHER_SUBJECT");
-        if (!string.IsNullOrWhiteSpace(configuredPublisher))
-            return configuredPublisher.Trim();
-
         var installedExecutable = Environment.ProcessPath;
         if (string.IsNullOrWhiteSpace(installedExecutable))
             return null;
-        return await GetTrustedSignerSubjectAsync(installedExecutable, ct);
+
+        var installedIdentity = await GetTrustedSignerIdentityAsync(installedExecutable, ct);
+        if (string.IsNullOrWhiteSpace(installedIdentity))
+            return null;
+
+        var identityParts = installedIdentity.Split('\n', 2);
+        if (identityParts.Length != 2)
+            return null;
+
+        var configuredIssuer = Environment.GetEnvironmentVariable("SECKEY_UPDATE_PUBLISHER_ISSUER");
+        var configuredSubject = Environment.GetEnvironmentVariable("SECKEY_UPDATE_PUBLISHER_SUBJECT");
+        var expectedIssuer = string.IsNullOrWhiteSpace(configuredIssuer) ? identityParts[0] : configuredIssuer.Trim();
+        var expectedSubject = string.IsNullOrWhiteSpace(configuredSubject) ? identityParts[1] : configuredSubject.Trim();
+        return $"{expectedIssuer}\n{expectedSubject}";
     }
 
-    private static async Task<string?> GetTrustedSignerSubjectAsync(string filePath, CancellationToken ct)
+    private static async Task<string?> GetTrustedSignerIdentityAsync(string filePath, CancellationToken ct)
     {
         const string script = """
 $signature = Get-AuthenticodeSignature -LiteralPath $env:SECKEY_UPDATE_CANDIDATE
 if ($signature.Status -ne 'Valid' -or $null -eq $signature.SignerCertificate) {
     exit 3
 }
-[Console]::Out.Write($signature.SignerCertificate.Subject)
+[Console]::Out.Write($signature.SignerCertificate.Issuer + "`n" + $signature.SignerCertificate.Subject)
 """;
         var startInfo = new ProcessStartInfo
         {

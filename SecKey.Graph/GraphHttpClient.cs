@@ -63,9 +63,16 @@ public sealed class GraphHttpClient
     }
 
     private static string MakeUrl(string relative, bool beta)
-        => relative.StartsWith("http", StringComparison.OrdinalIgnoreCase)
-            ? relative
-            : (beta ? BaseBeta : BaseV1) + relative.TrimStart('/');
+    {
+        if (relative.StartsWith("http", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!IsGraphUrl(relative))
+                throw new SecKeyException("Refusing to send a Graph token to a URL outside graph.microsoft.com.", requestUri: relative);
+            return relative;
+        }
+
+        return (beta ? BaseBeta : BaseV1) + relative.TrimStart('/');
+    }
 
     private async Task<JsonNode?> SendJsonAsync(HttpMethod method, string url, JsonNode? body, CancellationToken ct)
     {

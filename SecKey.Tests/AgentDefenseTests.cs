@@ -330,6 +330,17 @@ public sealed class AgentDefenseTests
         Assert.Equal(expected, GraphHttpClient.IsGraphUrl(url));
     }
 
+    [Fact]
+    public async Task GraphRequest_RejectsAbsoluteUrlOutsideGraphBeforeSending()
+    {
+        var handler = new CollectionGraphHandler("""{"value":[]}""");
+        using var http = new HttpClient(handler);
+        var graph = new GraphHttpClient(http, new TestTokenProvider(), NullLogger<GraphHttpClient>.Instance);
+
+        await Assert.ThrowsAsync<SecKeyException>(() => graph.GetAsync("https://evil.example/collect"));
+        Assert.Equal(0, handler.Requests);
+    }
+
     [Theory]
     [InlineData("""{"value":[],"@odata.nextLink":"https://graph.microsoft.com/v1.0/items"}""")]
     [InlineData("""{"unexpected":[]}""")]

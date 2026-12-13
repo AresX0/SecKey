@@ -315,7 +315,7 @@ public sealed class SystemAuditViewModel : BindableBase
             sw.WriteLine("Category,Name,Description,Severity,Status,Details,FixAction,CanAutoFix");
             foreach (var item in AuditItems)
             {
-                sw.WriteLine($"\"{Csv(item.Category)}\",\"{Csv(item.Name)}\",\"{Csv(item.Description)}\",\"{item.Severity}\",\"{item.Status}\",\"{Csv(item.Details)}\",\"{Csv(item.FixAction ?? string.Empty)}\",\"{item.CanAutoFix}\"");
+                sw.WriteLine($"\"{Csv(item.Category)}\",\"{Csv(item.Name)}\",\"{Csv(item.Description)}\",\"{item.Severity}\",\"{item.Status}\",\"{Csv(item.Details)}\",\"{item.FixAction}\",\"{item.CanAutoFix}\"");
             }
 
             StatusMessage = $"Exported report: {path}";
