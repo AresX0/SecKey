@@ -150,7 +150,7 @@ function Sign-AndVerifyArtifact {
         throw "A valid code-signing certificate with private key and thumbprint $thumbprint was not found in the Windows certificate stores."
     }
 
-    $codeSigningEku = $certificate.EnhancedKeyUsageList | Where-Object { $_.ObjectId.Value -eq '1.3.6.1.5.5.7.3.3' }
+    $codeSigningEku = $certificate.EnhancedKeyUsageList | Where-Object { [string]$_.ObjectId -eq '1.3.6.1.5.5.7.3.3' }
     if (-not $codeSigningEku) {
         throw "Certificate $thumbprint does not have the Code Signing EKU."
     }
