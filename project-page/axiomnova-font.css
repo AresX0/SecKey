@@ -1,0 +1,25 @@
+/* AxiomNova font-face definition */
+@font-face {
+    font-family: 'AxiomNova';
+    src: url('./fonts/AxiomNova-Regular.woff2') format('woff2'),
+         url('./fonts/AxiomNova-Regular.woff') format('woff'),
+         url('./fonts/AxiomNova-Regular.ttf') format('truetype');
+    font-weight: normal;
+    font-style: normal;
+    font-display: swap;
+}
+
+/* Optional: Add bold/italic if needed */
+@font-face {
+    font-family: 'AxiomNova';
+    src: url('./fonts/AxiomNova-Bold.woff2') format('woff2'),
+         url('./fonts/AxiomNova-Bold.woff') format('woff'),
+         url('./fonts/AxiomNova-Bold.ttf') format('truetype');
+    font-weight: bold;
+    font-style: normal;
+    font-display: swap;
+}
+
+.axiomnova-font {
+    font-family: 'AxiomNova', Arial, sans-serif !important;
+}

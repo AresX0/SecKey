@@ -16,6 +16,8 @@ body {
   color: var(--ink);
 }
 
+/* To use AxiomNova font, add the class 'axiomnova-font' to any element or to <body> */
+
 .hero {
   background: linear-gradient(120deg, #124559 0%, #2c7a7b 60%, #84a59d 100%);
   color: white;

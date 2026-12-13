@@ -5,8 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>SecKey Project</title>
   <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="axiomnova-font.css" />
 </head>
 <body>
+  <button id="toggleFontBtn" style="position:fixed;top:1rem;right:1rem;z-index:1000;">Toggle AxiomNova Font</button>
   <header class="hero">
     <div class="hero-inner">
       <p class="eyebrow">Enterprise Security Platform</p>
@@ -63,5 +65,12 @@
   <footer>
     <p>SecKey project page • Enterprise endpoint and identity security automation</p>
   </footer>
+  <script>
+    const btn = document.getElementById('toggleFontBtn');
+    btn.addEventListener('click', () => {
+      document.body.classList.toggle('axiomnova-font');
+      btn.textContent = document.body.classList.contains('axiomnova-font') ? 'Use Default Font' : 'Toggle AxiomNova Font';
+    });
+  </script>
 </body>
 </html>
